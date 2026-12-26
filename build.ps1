@@ -1,0 +1,15 @@
+param($Game='D:\SteamLibrary\steamapps\common\Castle Story',$Cecil="$PSScriptRoot\build\Mono.Cecil.dll")
+$ErrorActionPreference='Stop'
+Push-Location $PSScriptRoot
+try {
+if((Get-FileHash -LiteralPath $Cecil).Hash -ne 'C41BDB9FFD3C5F6E17D2382C1012D73703E035E3F1100245FDD4E08C8DC6EB5B'){throw 'Expected Mono.Cecil 0.11.6 net40'}
+$m=Join-Path $Game 'Castle Story_Data\Managed'
+$csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+Copy-Item $Cecil mod\Mono.Cecil.dll -Force
+$refs='mscorlib','System','System.Core','UnityEngine','UnityEngine.UI','Assembly-CSharp-firstpass','Brix.Core','brix-common','UnityEngine.Networking'|ForEach-Object {"/r:$m\$_.dll"}
+& $csc /nologo /codepage:65001 /target:library /optimize+ /nostdlib /noconfig /out:mod\CastleStoryPlus.dll $refs src\UnitBars.cs src\StoryProbe.cs src\PlusSettings.cs
+if($LASTEXITCODE){throw 'Runtime compile failed'}
+& $csc /nologo /codepage:65001 /target:library /optimize+ /r:mod\Mono.Cecil.dll /out:mod\Patch.dll src\Patch.cs
+if($LASTEXITCODE){throw 'Patch compile failed'}
+
+} finally { Pop-Location }

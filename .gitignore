@@ -1,0 +1,6 @@
+build/
+mod/*.dll
+*.csp
+*.pem
+*.pdb
+*.exe

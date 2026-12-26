@@ -1,0 +1,107 @@
+using System;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using System.Collections.Generic;
+
+public static class StoryProbe {
+    static Vector2[] taps;
+    static Vector3[] verts, normals;
+    static int[] indices;
+    static List<ParticleSystem> effects;
+    static List<RaycastResult> hits;
+    static EventSystem owner;
+    static PointerEventData pointer;
+    static bool inRaycast, inEffects;
+    static int rayCalls, effectCalls, blurCalls, bridgeCalls, arrayHits;
+
+    public static Vector2[] Taps(int n) {
+        blurCalls++;
+        if(taps==null || taps.Length!=n) taps=new Vector2[n];
+        else arrayHits++;
+        return taps;
+    }
+    // The bridge fills all four vertices and six indices per segment before Mesh copies them.
+    public static Vector3[] Vertices(int n) {
+        bridgeCalls++;
+        if(n>16384) return new Vector3[n];
+        if(verts==null || verts.Length!=n) verts=new Vector3[n];
+        else arrayHits++;
+        return verts;
+    }
+    public static Vector3[] Normals(int n) {
+        if(n>16384) return new Vector3[n];
+        if(normals==null || normals.Length!=n) normals=new Vector3[n];
+        else arrayHits++;
+        return normals;
+    }
+    public static int[] Indices(int n) {
+        if(n>24576) return new int[n];
+        if(indices==null || indices.Length!=n) indices=new int[n];
+        else arrayHits++;
+        return indices;
+    }
+    public static void PlayEffects(Component source) {
+        effectCalls++;
+        bool nested=inEffects;
+        if(effects==null) effects=new List<ParticleSystem>(8);
+        List<ParticleSystem> list=nested ? new List<ParticleSystem>() : effects;
+        inEffects=true;
+        try {
+            source.GetComponentsInChildren<ParticleSystem>(false,list);
+            for(int i=0;i<list.Count;i++) list[i].Play();
+        } finally {
+            list.Clear();
+            inEffects=nested;
+        }
+    }
+    public static bool Ray(Vector2 point,out RectTransform highest) {
+        rayCalls++;
+        var es=EventSystem.current;
+        highest=null;
+        if(!es) return false;
+        bool nested=inRaycast;
+        if(hits==null) hits=new List<RaycastResult>(16);
+        var list=nested ? new List<RaycastResult>() : hits;
+        if(owner!=es || pointer==null) {
+            owner=es;
+            pointer=new PointerEventData(es);
+        }
+        var data=nested ? new PointerEventData(es) : pointer;
+        inRaycast=true;
+        try {
+            data.Reset();
+            data.position=point+new Vector2(Screen.width/2f,Screen.height/2f);
+            es.RaycastAll(data,list);
+            for(int i=0;i<list.Count;i++) {
+                var go=list[i].gameObject;
+                if(!go) continue;
+                var rect=go.GetComponent<RectTransform>();
+                if(rect && (!highest || !rect.IsChildOf(highest))) highest=rect;
+            }
+            return highest!=null;
+        } finally {
+            list.Clear();
+            inRaycast=nested;
+        }
+    }
+    static int cameraFrame = -1;
+    static Camera cached;
+    static float retryAfter;
+
+
+    public static Camera MainCamera() {
+        int frame=Time.frameCount;
+        if(cameraFrame!=frame || !cached || !cached.enabled) {
+            cached=Camera.main;
+            cameraFrame=frame;
+        }
+        return cached;
+    }
+    public static void Failed() {
+        retryAfter=Time.realtimeSinceStartup+30f;
+    }
+    public static float Interval(float original) {
+        float remaining=retryAfter-Time.realtimeSinceStartup;
+        return remaining>original ? remaining : original;
+    }
+}

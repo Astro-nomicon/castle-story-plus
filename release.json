@@ -1,0 +1,12 @@
+{
+  "repo":"Astro-nomicon/castle-story-plus",
+  "id":"castle_story_plus",
+  "name":"Castle Story Plus",
+  "version":"1.0.0",
+  "kind":"dll",
+  "targets":{
+    "Assembly-CSharp-firstpass.dll":"6f11399f7350ccbca05efca7f47ccb3f041b7dac36ae5b1bb2f1ab5b457a9f31",
+    "UnityEngine.Networking.dll":"9a96ba34de7fd32e73d23ca743fec4c3431130ff1ee12e115e13262e2b1660ba",
+    "CastleStoryPlus.dll":null
+  }
+}

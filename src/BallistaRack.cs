@@ -93,6 +93,14 @@ public sealed class BallistaRack : MonoBehaviour
 
     internal static readonly System.Collections.Generic.List<BallistaRack> All=new System.Collections.Generic.List<BallistaRack>();
     internal Labor Carrier;
+    internal BallistaUI.TagCache label;
+    CatapultOperations operations;
+    internal CatapultOperations Operations {
+        get {
+            if(!operations)operations=GetComponent<CatapultOperations>();
+            return operations;
+        }
+    }
     void OnEnable(){if(!All.Contains(this))All.Add(this);}
     public static bool Present(Component gun) { return gun && gun.GetComponent<BallistaRack>() != null; }
     public static OperatorActions Job(CatapultOperations gun, Labor worker)
@@ -136,7 +144,7 @@ public sealed class BallistaRack : MonoBehaviour
     internal bool AtControls(Labor worker)
     {
         if(!worker || !worker.isActiveAndEnabled)return false;
-        if(controls==null)controls=new OperableLocation(GetComponent<CatapultOperations>());
+        if(controls==null)controls=new OperableLocation(Operations);
         var pos=worker.transform.position;
         if(controls.TargetReached(worker.gameObject,pos))return true;
         var access=GetComponent<Catapult>().GetPositionPilotage();
@@ -171,7 +179,7 @@ public sealed class BallistaRack : MonoBehaviour
     static bool Protected(GameObject unit){
         BallistaRack rack;
         return unit && mounted.TryGetValue(unit,out rack) && rack && rack.isActiveAndEnabled &&
-            rack.loader && rack.loader.isActiveAndEnabled && rack.GetComponent<CatapultOperations>().Operator==rack.loader;
+            rack.loader && rack.loader.isActiveAndEnabled && rack.Operations.Operator==rack.loader;
     }
     public static bool ProtectedVolume(Brix.Game.Components.Volumes.IVolume volume){
         return mounted.Count!=0 && volume!=null && Protected(volume.GameObject);
@@ -243,7 +251,7 @@ public sealed class BallistaRack : MonoBehaviour
 
     internal void UpdateOperator()
     {
-        var worker = GetComponent<CatapultOperations>().Operator;
+        var worker = Operations.Operator;
         if (!AtControls(worker)) { LeaveDeck(); return; }
         if (loader != worker) LeaveDeck();
         if (!loader)
@@ -285,7 +293,7 @@ public sealed class BallistaRack : MonoBehaviour
     public BoltKind TryRelease()
     {
         if (!NetworkServer.active || !isActiveAndEnabled || Loaded == BoltKind.Empty ||
-            !AtControls(GetComponent<CatapultOperations>().Operator)) return BoltKind.Empty;
+            !AtControls(Operations.Operator)) return BoltKind.Empty;
         if (Count > 0) started = Time.time;
         var shot = Loaded;
         Loaded = BoltKind.Empty;
@@ -305,6 +313,7 @@ public sealed class BallistaRack : MonoBehaviour
     void OnDisable()
     {
         All.Remove(this);
+        operations=null;
         Carrier=null;
         hiring=null;
         LeaveDeck();

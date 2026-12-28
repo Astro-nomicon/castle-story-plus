@@ -1,9 +1,9 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using Brix.Game;
 using Brix.Game.AI;
 using Brix.Game.Storage;
-using Brix.Game.Components;
 using Brix.Game.Semantique;
 using Brix.External.Factories;
 using Brix.Lifecycle.Pooling;
@@ -20,11 +20,17 @@ public sealed class ResourceHUD : MonoBehaviour {
  float next;
  internal static readonly string[] names={"Брёвна","Доски","Камень","Кирпичи","Железная руда","Слитки железа","Ткань","Верёвки","Растения","Стекло","Шестерёнки","Оранжевые кристаллы","Сторожевой маяк","Лечебный маяк","Маяк захвата","Маяк-пилон","Деревянные болты","Железные болты"};
  Adjectif[] keys;
+ readonly int[] shown=new int[names.Length];
+ readonly Dictionary<Type,int> resources=new Dictionary<Type,int>();
+ int shownCount,activeMask=-1;
+ bool wasOnline;
  IconKey[] icons;
  Sprite[] sprites;
  Rect[] coords;
  int[] values;
  string[] counts;
+ string hoverCount,hoverLabel;
+ static readonly string[] initials=new string[names.Length];
  GUIStyle style;
  static Texture2D plate;
  static readonly Color gold=new Color32(255,199,15,255),dark=new Color32(23,22,21,242),red=new Color32(255,116,82,255);
@@ -32,6 +38,9 @@ public sealed class ResourceHUD : MonoBehaviour {
   if(!owner||!source)return;
   var hud=owner.GetComponent<ResourceHUD>();
   if(!hud)hud=owner.gameObject.AddComponent<ResourceHUD>();
+  // Every faction gets a HUD, but all drawing uses explicit Rects. Skip
+  // Unity's per-Layout GUILayout groups even for hidden or remote panels.
+  hud.useGUILayout=false;
   hud.owner=owner;hud.inventory=(CompoundRecepteur)source;
   LoadSettings();
   hud.ready=false;hud.next=0;
@@ -58,12 +67,15 @@ public sealed class ResourceHUD : MonoBehaviour {
   playing=active;
   Debug.Log("[ResourceHUD] gameplay "+active);
  }
- bool Mine(){
+ bool Mine(out bool online){
+  online=false;
   if(!playing)return false;
   var u=User.LocalUser;
   if(!u||!owner||!inventory)return false;
   var f=u.faction;
-  return f && !f.IsSpectator && f.Storage==owner && (!Online()||Controls(f,u.gameObject));
+  if(!f || f.Storage!=owner || f.IsSpectator)return false;
+  online=Online();
+  return !online||Controls(f,u.gameObject);
  }
  void Init(){
   keys=new Adjectif[]{Adjectif.woodBlock,Adjectif.plankBlock,Adjectif.stones,Adjectif.stoneBlock,Adjectif.rawIron,Adjectif.iron,Adjectif.fabric,Adjectif.rope,Adjectif.plant,Adjectif.glass,Adjectif.cog,Adjectif.orangeCrystal,Adjectif.sentinelWardAdj,Adjectif.healingWardAdj,Adjectif.captureWardAdj,Adjectif.pylonWardAdj};
@@ -73,14 +85,34 @@ public sealed class ResourceHUD : MonoBehaviour {
  }
  static bool Online(){return NetworkClient.active||NetworkServer.active;}
  static bool Controls(Faction f,GameObject player){
-  return f && !f.IsSpectator && player && f.OwnerSyncList!=null && f.OwnerSyncList.Contains(player);
+  return player && f.OwnerSyncList!=null && f.OwnerSyncList.Contains(player);
  }
  readonly int[] totals=new int[names.Length];
- void AddStock(Faction local,Faction source,Description stock){
-  if(!source || source!=local || stock==null)return;
-  for(int i=0;i<keys.Length;i++){
-   var q=stock.Get(keys[i]) as Quantite;
-   if(q!=null)totals[i]+=q.valeur;
+ void SelectResources(){
+  resources.Clear();
+  shownCount=0;
+  for(int i=0;i<names.Length;i++){
+   if((mask&(1<<i))==0)continue;
+   shown[shownCount++]=i;
+   if(i<keys.Length)resources.Add(keys[i].GetType(),i);
+  }
+  activeMask=mask;
+ }
+ void AddStock(Description stock){
+  if(stock==null)return;
+  // A pallet normally contains one resource. Both enumerators are structs.
+  var contents=stock.DicoAdjectif;
+  if(contents.Count<resources.Count){
+   foreach(var item in contents){
+    var q=item.Value as Quantite;
+    int i;
+    if(q!=null && resources.TryGetValue(item.Key,out i))totals[i]+=q.valeur;
+   }
+  }else{
+   foreach(var item in resources){
+    var q=stock.Get(item.Key) as Quantite;
+    if(q!=null)totals[item.Value]+=q.valeur;
+   }
   }
  }
  bool NetworkStock(Faction local){
@@ -88,22 +120,29 @@ public sealed class ResourceHUD : MonoBehaviour {
   if(!registry || !local)return false;
   var stores=registry.GetInstances(ObjetsDynamiques.Palette);
   if(stores==null)return false;
-  Array.Clear(totals,0,totals.Length);
   foreach(var obj in stores){
    if(!obj || !obj.activeInHierarchy)continue;
-   var affiliation=obj.GetComponent<AffiliationComponent>();
-   if(!affiliation || affiliation.faction!=local)continue;
    var store=obj.GetComponent<Recepteur>();
-   if(store)AddStock(local,affiliation.faction,store.ContentDescription);
+   if(!store)continue;
+   var affiliation=store.affiliation;
+   if(affiliation && affiliation.faction==local)AddStock(store.ContentDescription);
   }
-  Refresh(null);
   return true;
  }
- void Refresh(Description desc){
-  BoltSupply.StoredBolts(User.LocalUser.faction,out totals[keys.Length],out totals[keys.Length+1]);
-  for(int i=0;i<names.Length;i++){
-   int n=totals[i];
-   if(i<keys.Length && desc!=null){var q=desc.Get(keys[i]) as Quantite;n=q==null?0:q.valeur;}
+ bool Refresh(Faction local,bool online){
+  Array.Clear(totals,0,totals.Length);
+  if(resources.Count>0){
+   if(online){
+    if(!NetworkStock(local))return false;
+   }else{
+    var desc=inventory.ContentDescription;
+    if(desc==null)return false;
+    AddStock(desc);
+   }
+  }
+  if(shownCount>resources.Count)BoltSupply.StoredBolts(local,out totals[keys.Length],out totals[keys.Length+1]);
+  for(int pos=0;pos<shownCount;pos++){
+   int i=shown[pos],n=totals[i];
    if(counts[i]==null||values[i]!=n){values[i]=n;counts[i]=n.ToString();}
    if(!sprites[i] && icons[i]!=null){
     var s=icons[i].Get64();if(!s)s=icons[i].Get32();
@@ -112,21 +151,18 @@ public sealed class ResourceHUD : MonoBehaviour {
     coords[i]=Rect.MinMaxRect(uv.x,uv.y,uv.z,uv.w);sprites[i]=s;
    }
   }
+  return true;
  }
  void OnDisable(){ready=false;next=0;}
  void Update(){
-  if(!Mine()){ready=false;next=0;return;}
-  if(!visible||Time.unscaledTime<next)return;
-  next=Time.unscaledTime+0.25f;
+  bool online;
+  if(!visible||mask==0||!Mine(out online)){ready=false;next=0;return;}
+  if(activeMask==mask && online==wasOnline && Time.unscaledTime<next)return;
+  wasOnline=online;
+  next=Time.unscaledTime+(online?0.5f:0.25f);
   if(keys==null)Init();
-  if(Online()){
-   next=Time.unscaledTime+0.5f;
-   ready=NetworkStock(User.LocalUser.faction);
-   return;
-  }
-  var desc=inventory.ContentDescription;
-  if(desc==null){ready=false;return;}
-  Refresh(desc);ready=true;
+  if(activeMask!=mask)SelectResources();
+  ready=Refresh(User.LocalUser.faction,online);
  }
  void Box(Rect r,Color color){GUI.color=color;GUI.DrawTexture(r,Texture2D.whiteTexture);GUI.color=Color.white;}
  void Text(Rect r,string s,Color c,int size,TextAnchor anchor){
@@ -178,40 +214,49 @@ public sealed class ResourceHUD : MonoBehaviour {
   lights[i]=mat;
   return mat;
  }
+ static string Initial(int i){
+  if(initials[i]==null)initials[i]=names[i].Substring(0,1);
+  return initials[i];
+ }
+ string HoverLabel(int i){
+  if(hoverCount!=counts[i]){
+   hoverCount=counts[i];
+   hoverLabel="На складах фракции  "+hoverCount;
+  }
+  return hoverLabel;
+ }
  void Icon(int i,Rect r){
   Color accent=i==14?violet:i==15?azure:Color.white;
   GUI.color=Color.Lerp(Color.white,accent,.54f);
   GUI.DrawTexture(r,Plate());
   GUI.color=Color.white;
-  if(!sprites[i]){Text(r,names[i].Substring(0,1),dark,15,TextAnchor.MiddleCenter);return;}
+  if(!sprites[i]){Text(r,Initial(i),dark,15,TextAnchor.MiddleCenter);return;}
   // Use the sprite UVs directly, including on graphics backends with flipped render targets.
   var item=new Rect(r.x+1,r.y+1,r.width-2,r.height-2);
-  if(Event.current.type==EventType.Repaint){
-   var mat=Lighting(i);
-   if(mat)Graphics.DrawTexture(item,sprites[i].texture,coords[i],0,0,0,0,Color.white,mat);
-   else GUI.DrawTextureWithTexCoords(item,sprites[i].texture,coords[i],true);
-  }
+  var mat=Lighting(i);
+  if(mat)Graphics.DrawTexture(item,sprites[i].texture,coords[i],0,0,0,0,Color.white,mat);
+  else GUI.DrawTextureWithTexCoords(item,sprites[i].texture,coords[i],true);
   GUI.color=Color.white;
   if(i==14 || i==15){GUI.DrawTexture(item,Facet(i-14));Box(new Rect(r.x+3,r.yMax-3,r.width-6,3),accent);}
  }
  void OnGUI(){
-  if(!visible||!ready||!Mine())return;
+  bool online;
+  if(!visible||!ready||activeMask!=mask||Event.current.type!=EventType.Repaint||!Mine(out online)||online!=wasOnline)return;
   var old=GUI.matrix;var tint=GUI.color;var depth=GUI.depth;
   try{
    GUI.depth=-500;
    if(style==null){style=new GUIStyle(GUI.skin.label);style.fontStyle=FontStyle.Bold;style.padding=new RectOffset(0,0,0,0);}
-   int total=0;for(int i=0;i<names.Length;i++)if((mask&(1<<i))!=0)total++;
-   float width=total*76+12;
+   float width=shownCount*76+12;
    float scale=Mathf.Min(Mathf.Clamp(Screen.height/1080f,0.84f,1.55f),Screen.width*0.78f/width);
    GUI.matrix=Matrix4x4.TRS(new Vector3(Mathf.Round((Screen.width-width*scale)/2),Mathf.Round(scale*(9+row*54)),0),Quaternion.identity,new Vector3(scale,scale,1));
    Box(new Rect(0,2,width,43),new Color(0,0,0,.32f));Box(new Rect(0,0,width,42),dark);
    Box(new Rect(0,0,width,2),gold);
-   int pos=0,hover=-1;
+   int hover=-1;
    var mouse=Event.current.mousePosition;
-   for(int i=0;i<names.Length;i++){
-    if((mask&(1<<i))==0)continue;
-    float x=6+pos++*76;
-    if(pos>1)Box(new Rect(x,10,1,24),new Color(1,1,1,.19f));
+   for(int pos=0;pos<shownCount;pos++){
+    int i=shown[pos];
+    float x=6+pos*76;
+    if(pos>0)Box(new Rect(x,10,1,24),new Color(1,1,1,.19f));
     if(new Rect(x,2,76,40).Contains(mouse)){hover=i;Box(new Rect(x,2,76,40),new Color(1,.75f,0,.13f));}
     Icon(i,new Rect(x+4,5,34,34));
     Text(new Rect(x+38,2,38,40),counts[i],values[i]<3?red:gold,counts[i].Length>4?11:counts[i].Length==4?14:16,TextAnchor.MiddleCenter);
@@ -220,7 +265,7 @@ public sealed class ResourceHUD : MonoBehaviour {
     float x=Mathf.Clamp(mouse.x-113,-(Screen.width/scale-width)/2+4,width+(Screen.width/scale-width)/2-232);
     Box(new Rect(x,55,228,76),dark);
     Text(new Rect(x+12,59,204,22),names[hover],gold,14,TextAnchor.MiddleLeft);
-    Text(new Rect(x+12,81,204,21),"На складах фракции  "+counts[hover],Color.white,13,TextAnchor.MiddleLeft);
+    Text(new Rect(x+12,81,204,21),HoverLabel(hover),Color.white,13,TextAnchor.MiddleLeft);
     Text(new Rect(x+12,104,204,20),"F10   Настройки ресурсов",new Color(.75f,.75f,.75f),12,TextAnchor.MiddleLeft);
    }
   }finally{GUI.color=tint;GUI.matrix=old;GUI.depth=depth;}

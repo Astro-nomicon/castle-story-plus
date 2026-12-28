@@ -13,13 +13,31 @@ public sealed class BallistaUI : MonoBehaviour
 {
     static bool Russian { get { return Application.systemLanguage == SystemLanguage.Russian; } }
     static string Name { get { return Russian ? "Баллиста" : "Ballista"; } }
+    // BrixUpdate asks for the name every tick. Keep only the last label on
+    // each rack, without retaining its operator or other scene objects.
+    internal struct TagCache
+    {
+        string text;
+        int crew, count;
+        byte flags;
+        bool ru;
+        BoltKind loaded;
+        internal string Read(BallistaRack rack,BallistaAim aim,int status)
+        {
+            if(text!=null && crew==status && count==rack.Count && loaded==rack.Loaded &&
+               flags==aim.Flags && ru==Russian)return text;
+            crew=status;count=rack.Count;loaded=rack.Loaded;flags=aim.Flags;ru=Russian;
+            string operatorText=crew==2?"1/1":crew==1?Text("идёт","coming"):"0/1";
+            string chamber=loaded==BoltKind.Empty?Text("пусто","empty"):Ammo(loaded);
+            return text=" "+Name+" · "+Mode(aim)+" · "+operatorText+
+                Text(" · Заряд "," · Loaded ")+chamber+" · "+count+"/6";
+        }
+    }
     public static string NameTag(CatapultOperations gun)
     {
         var rack=gun.GetComponent<BallistaRack>();
-        string crew=rack.AtControls(gun.Operator)?"1/1":gun.Operator?Text("идёт","coming"):"0/1";
-        string chamber=rack.Loaded==BoltKind.Empty?Text("пусто","empty"):Ammo(rack.Loaded);
-        return " "+Name+" · "+Mode(gun.GetComponent<BallistaAim>())+" · "+crew+
-            Text(" · Заряд "," · Loaded ")+chamber+" · "+rack.Count+"/6";
+        var worker=gun.Operator;
+        return rack.label.Read(rack,gun.GetComponent<BallistaAim>(),rack.AtControls(worker)?2:worker?1:0);
     }
 
     public static void RegisterRadius(Dictionary<Factory.AssetKey,float> radii){

@@ -1,0 +1,55 @@
+namespace /*SIDE*/ {
+    sealed class BoltSupply : WorldObject {
+        /*CODE*/
+        void Destroy(GameObject o){}
+        void ReleaseManual(){throw new Exception("unexpected manual release");}
+        Node ClearStock(Labor w, GameObject item){return new Node(id);}
+        Node Trip(Labor w,BoltSupply dest,BallistaRack rack,BoltSupply back=null){
+            return new Node(id,dest==null?-1:dest.id,rack==null?-1:rack.id,back==null?-1:back.id);
+        }
+        static readonly List<BoltSupply> items=new List<BoltSupply>();
+        public static void Setup(IList<Source> columns,Labor worker){
+            foreach(var s in items)s.OnDisable();
+            items.Clear();
+            if(sources.Count!=0 || cleanup.Count!=0)throw new Exception("disabled sources");
+            for(int i=0;i<columns.Count;i++){
+                var d=columns[i];
+                var s=new BoltSupply {id=i, depot=d.depot, kind=d.kind, filter=d.filter, retry=d.retry, isActiveAndEnabled=d.active};
+                s.transform.p=d.pos;
+                s.gameObject=new GameObject{store=new Recepteur{
+                    affiliation=new Affiliation{f=d.team},
+                    ExclusiveRessource=d.native ? new Rope() : null, ExcludeAll=d.excluded,
+                    item=d.wrong ? new GameObject{store=d.clearable?worker.recepteur:null} : null
+                }};
+                if(d.booked){s.courier=worker;s.picked=d.picked;}
+                if(d.sorting)s.sorting=worker;
+                if(d.collecting)s.collecting=worker;
+                if(i%2==0)s.OnEnable();
+                s.count=d.amount;
+                if(i%2==1)s.OnEnable();
+                if(d.wrong)cleanup.Add(s);
+                items.Add(s);
+            }
+        }
+        public static Node Choose(Labor w,bool run) {return Route(w,run);}
+        public static void Book(int n,Labor w){items[n].courier=w;}
+        public static void Reserve(Node route,Labor w){
+            Book(route.source,w);
+            if(route.back>=0)Book(route.back,w);
+            if(route.to>=0)Book(route.to,w);
+            if(route.gun>=0)BallistaRack.All[route.gun].Carrier=w;
+        }
+        public static void Flip(int n) {
+            var s=items[n];
+            if(s.count>0)s.count=0;
+            else {s.kind=BoltKind.Wood;s.count=1;}
+        }
+        public static void Reuse(int n){
+            var s=items[n];
+            s.OnDisable();
+            s.kind=BoltKind.Iron;
+            s.count=1;
+            s.OnEnable();
+        }
+    }
+}

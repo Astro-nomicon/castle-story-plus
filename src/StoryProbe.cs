@@ -20,6 +20,19 @@ public static class StoryProbe {
         else arrayHits++;
         return taps;
     }
+    // The bridge can rebuild every frame. Never recycle a shared prefab mesh.
+    public static Mesh BridgeMesh(ref Mesh mesh,MeshCollider collider) {
+        if(!mesh) mesh=new Mesh();
+        else {
+            if(collider && collider.sharedMesh==mesh) collider.sharedMesh=null;
+            mesh.Clear();
+        }
+        return mesh;
+    }
+    public static void ReleaseBridgeMesh(ref Mesh mesh) {
+        if(mesh) UnityEngine.Object.Destroy(mesh);
+        mesh=null;
+    }
     // The bridge fills all four vertices and six indices per segment before Mesh copies them.
     public static Vector3[] Vertices(int n) {
         bridgeCalls++;
@@ -84,18 +97,58 @@ public static class StoryProbe {
             inRaycast=nested;
         }
     }
+    internal static void ReleaseView() {
+        cached=null;
+        cameraFrame=-1;
+        visibility=sorting=default(View);
+        owner=null;
+        pointer=null;
+    }
     static int cameraFrame = -1;
     static Camera cached;
     static float retryAfter;
 
 
-    public static Camera MainCamera() {
-        int frame=Time.frameCount;
-        if(cameraFrame!=frame || !cached || !cached.enabled) {
+    public static Camera MainCamera() { return CameraAt(Time.frameCount); }
+    static Camera CameraAt(int frame) {
+        if(cameraFrame!=frame || !cached || !cached.isActiveAndEnabled) {
             cached=Camera.main;
             cameraFrame=frame;
         }
         return cached;
+    }
+    // Drivers and canvases are updated in separate passes. The camera can
+    // move between them, so each pass takes its own position snapshot.
+    struct View {
+        public int frame;
+        public Camera camera;
+        public Vector3 position;
+        public float rangeSquared;
+        public bool Read(bool needRange) {
+            int current=Time.frameCount;
+            var cam=CameraAt(current);
+            if(!cam)return false;
+            if(frame!=current || !ReferenceEquals(camera,cam)) {
+                camera=cam;
+                frame=current;
+                position=cam.transform.position;
+                if(needRange) {
+                    float range=Screen.height/5f;
+                    rangeSquared=range*range;
+                }
+            }
+            return true;
+        }
+    }
+    static View visibility,sorting;
+    public static bool CloseEnough(Transform pivot,bool previous) {
+        if(!visibility.Read(true) || !pivot)return previous;
+        return (visibility.position-pivot.position).sqrMagnitude<visibility.rangeSquared;
+    }
+    public static void SortLabel(Canvas canvas,Transform pivot) {
+        if(!sorting.Read(false) || !canvas || !pivot)return;
+        int order=-(int)Vector3.Distance(pivot.position,sorting.position);
+        if(canvas.sortingOrder!=order)canvas.sortingOrder=order;
     }
     public static void Failed() {
         retryAfter=Time.realtimeSinceStartup+30f;

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Castle Story Plus · Память и паузы</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10191e;color:#eef3f6;font:16px/1.5 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:980px;margin:auto;padding:40px 5%}header{color:#ffd27a;letter-spacing:2px;font-size:13px;font-weight:bold}
+h1{font-size:clamp(28px,5vw,43px);line-height:1.2;margin:.4em 0}p,small,th{color:#b4c6cb}h2{font-size:21px;margin:26px 0 8px}
+button{border:1px solid #536167;background:#1a2930;color:#e3e7ea;padding:11px 16px;font:inherit;border-radius:7px;cursor:pointer;margin:4px 5px 0 0}
+button[aria-pressed=true]{color:#102028;background:#ffd27a;border-color:#ffd27a}
+article{display:grid;grid-template-columns:106px 1fr 63px;gap:12px;align-items:center;margin:15px 0}
+article span{background:#26353c;border-radius:4px}i{height:22px;border-radius:4px;display:block;background:var(--t)}
+strong{text-align:right}b{color:var(--t)}section{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:9px 10px;text-align:right;border-bottom:1px solid #37464e}th{font-size:14px;font-weight:500}td:first-child,th:first-child{text-align:left}
+footer{margin-top:24px;border-top:1px solid #43505a;padding-top:10px;font-size:14px}
+</style>
+<main>
+<header>CASTLE STORY PLUS &nbsp; / &nbsp; ЭТАП 08</header>
+<h1>Память и паузы в матче</h1>
+<p>Plateau Mont-Royal · 100 бриктронов · фиксированная камера · 1280 × 720</p>
+<nav><button id="idle">Без приказов</button><button id="move">Массовое движение</button></nav>
+<h2>Операции выделения на кадр</h2>
+<div id="chart"></div>
+<small>Чем короче полоса, тем реже код создавал временные объекты. Каждый запуск показан отдельно.</small>
+<h2>Результаты за три отрезка</h2>
+<section><table><thead><tr><th>Запуск</th><th>Кадров</th><th>Операций/с</th><th>Сборок мусора</th><th>Кадры ≥ 100 мс</th><th>Из них с GC</th></tr></thead><tbody id="rollup"></tbody></table></section>
+<h2>По отрезкам</h2>
+<section><table><thead><tr><th>Запуск</th><th>№</th><th>FPS</th><th>p95, мс</th><th>Макс., мс</th><th>GC</th><th>Куча в начале → конце, МиБ</th></tr></thead><tbody id="windows"></tbody></table></section>
+<footer>
+<p id="crash" style="color:#ffd27a"></p>
+<p>Тест считает прямое создание объектов и массивов, а также упаковку значимых типов в трёх библиотеках игры и мода. Размер объектов различается. Внутренние выделения Unity, среды выполнения и сторонних библиотек в этот счётчик не входят. Счётчики сами добавляют нагрузку.</p>
+<p>GC — число сборок мусора по данным Mono. Длинный кадр может совпасть со сборкой по времени без доказанной причинной связи. По изменению размера занятой кучи нельзя судить о суммарном количестве выделенных байтов. Прочерк означает, что измерение недоступно.</p>
+<p>Показаны только отрезки после прогрева. Установка тестовых копий, загрузка и выход из игры не входят в замер. Сетевой матч и большая осада требуют отдельных проверок.</p>
+</footer></main>
+<script>
+const data=/*RESULTS*/
+const el=id=>document.getElementById(id)
+const crashes=data.filter(d=>d.name==='move' && d.crash).map(d=>d.id)
+if(crashes.length)el('crash').textContent='После записи всех кадров при выходе произошёл сбой тестовой копии ('+crashes.join(', ')+').'
+const fmt=(n,d=2)=>n.toLocaleString('ru-RU',{minimumFractionDigits:d,maximumFractionDigits:d})
+const color=s=>s.id[0]==='A'?'#ffcd70':'#5ee4bf'
+const label=s=>'<b style="--t:'+color(s)+'">'+s.version+' · '+s.id+'</b>'
+function draw(phase){
+  for(const id of ['idle','move']) el(id).setAttribute('aria-pressed',String(phase===id))
+  const rows=data.filter(s=>s.name===phase)
+  const max=Math.max(...rows.map(s=>s.perFrame))
+  el('chart').innerHTML=rows.map(s=>'<article>'+label(s)+'<span><i style="--t:'+color(s)+';width:'+100*s.perFrame/max+'%"></i></span><strong>'+fmt(s.perFrame)+'</strong></article>').join('')
+  const row=items=>'<tr>'+items.map(x=>'<td>'+x+'</td>').join('')+'</tr>'
+  el('rollup').innerHTML=rows.map(s=>row([label(s),s.frames,fmt(s.perSecond,0),s.collections,s.long,s.slowGC])).join('')
+  el('windows').innerHTML=rows.map(s=>s.windows.map((w,i)=>row([label(s),i+1,fmt(w.fps),fmt(w.p95),fmt(w.max),w.collections,w.start&&w.end?fmt(w.start/1048576,1)+' → '+fmt(w.end/1048576,1):'—'])).join('')).join('')
+}
+el('idle').onclick=()=>draw('idle')
+el('move').onclick=()=>draw('move')
+draw('move')
+</script></html>

@@ -85,6 +85,12 @@ internal static class BallistaModel
             Hide(frame.Find("Catapulte_Bras/Catapulte_Weight"));
             Hide(frame.Find("Catapulte_Bras"));
             Hide(ghost.Find("CatapultArm"));
+            // Combine and GhostNormals have finished reading the vertex buffers.
+            // Keep the string and ammunition readable for animation and copies.
+            foreach (var mesh in stages.ghosts) mesh.UploadMeshData(true);
+            foreach (var mesh in stages.solids) mesh.UploadMeshData(true);
+            turret.UploadMeshData(true);
+            bow.sharedMesh.UploadMeshData(true);
         }
     }
 

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Castle Story Plus · Время кадра</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#10191e; color:#f3f5ef; font:16px/1.5 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums }
+main { max-width:1100px; margin:auto; padding:36px 5% 56px }
+header { border-bottom:1px solid #38474d; padding-bottom:22px; margin-bottom:22px }
+small,.muted,p { color:#b5c3c6 }
+header b { color:#ffca66; letter-spacing:.14em; font-size:13px }
+h1,h2,p { margin:0 0 .45em }
+h1 { font-size:clamp(28px,5vw,47px); letter-spacing:-.03em; line-height:1.2; margin-top:10px }
+h2 { font-size:21px; margin-top:26px }
+button,select { color:#e7eeed; background:#1e2c32; border:1px solid #435156; border-radius:7px; padding:9px 14px; cursor:pointer; font:600 15px "Segoe UI",sans-serif }
+button[aria-pressed=true] { color:#111b20; background:#ffd278; border-color:#ffd278 }
+nav,section { display:flex; flex-wrap:wrap; gap:9px }
+nav select { margin-left:auto }
+section { margin:20px 0 }
+article { flex:1 1 200px; border-top:3px solid var(--t); border-radius:4px; background:#1a282f; padding:17px }
+article strong { display:block; font-size:32px; font-weight:650 }
+article strong span { font-size:14px; color:#bbcccd; font-weight:400 }
+article b { color:var(--t) }
+figure { margin:0; padding:10px 0 }
+svg { width:100%; display:block; overflow:visible }
+text { font:13px "Segoe UI",sans-serif; fill:#bed0d4 }
+.scroll { overflow:auto }
+table { width:100%; border-collapse:collapse; text-align:right; white-space:nowrap; font-size:15px }
+th,td { padding:9px 12px; border-bottom:1px solid #344249 }
+th { font-weight:500; color:#b2c4c7 }
+th:first-child,td:first-child { text-align:left }
+.note { border-left:3px solid #ffca66; padding-left:14px; margin-top:20px }
+footer { margin-top:25px; padding-top:18px; border-top:1px solid #344249; font-size:14px }
+@media(max-width:650px){ nav select { margin-left:0 } article{ flex:1 1 100%; padding:11px } article strong{ display:inline-block; margin:0 15px; font-size:24px } }
+</style>
+<main>
+<header>
+<b>CASTLE STORY PLUS &nbsp; / &nbsp; ЭТАП /*STAGE*/</b>
+<h1>Время кадра в песочнице</h1>
+<p>Plateau Mont-Royal · 100 бриктронов · 101 источник обзора · фиксированная камера</p>
+<small id="hardware"></small>
+</header>
+<nav>
+<button id="idle" aria-pressed="true">Без приказов</button>
+<button id="move" aria-pressed="false">Массовое движение</button>
+<select id="metric" aria-label="Что показать на графике"><option value="ms">Время кадра, мс</option><option value="fps">Кадры в секунду</option></select>
+</nav>
+<section id="cards"></section>
+<p id="change"></p>
+<figure><svg id="plot" viewBox="0 0 930 255" role="img"></svg><small id="legend"></small></figure>
+<h2>Все отрезки</h2>
+<div class="scroll"><table>
+<thead><tr><th>Версия</th><th>Отрезок</th><th>Кадров</th><th>FPS</th><th>Медиана, мс</th><th>p95, мс</th><th>p99, мс</th><th>Макс., мс</th><th>≥ 100 мс</th><th>Сдвинулись</th><th>GC</th></tr></thead>
+<tbody id="rows"></tbody></table></div>
+<footer>
+<p>В каждом запуске три последовательных отрезка примерно по 10 секунд на сценарий. Вверху указаны медианы результатов трёх отрезков. FPS вычислен по суммарному времени всех кадров отрезка. Время p95 показывает порог, в который уложились 95% кадров. Меньшее время лучше. Столбец «≥ 100 мс» показывает число кадров, занявших не менее одной десятой секунды.</p>
+<p>В первом сценарии рабочие предоставлены себе. Во втором они получают приказы перейти на другую сторону площадки. Столбец «Сдвинулись» показывает, сколько рабочих к концу отрезка находилось дальше двух игровых единиц от своей начальной позиции. GC — число сборок мусора по счётчику Mono.</p>
+<p>Замер в фоновом окне включает отрисовку и ожидание между кадрами. Он не позволяет оценить сетевую задержку или производительность осады. Каждая карточка соответствует одному запуску.</p>
+<p id="exit" class="note" hidden></p>
+</footer>
+</main>
+<script>
+const data=/*MATCH_DATA*/
+const $=id=>document.getElementById(id)
+$('hardware').textContent=/*PLATFORM*/
+const fmt=(n,dec=2)=>n.toLocaleString('ru-RU',{minimumFractionDigits:dec,maximumFractionDigits:dec})
+const capped=data.some(d=>d.version.startsWith('1.2.8'))
+const color={}, names={}
+const palette=capped?['#ffca66','#4cdeba','#74bfff','#b8aedf']:['#b8aedf','#ffca66','#4cdeba','#74bfff']
+for (const [i,{version}] of data.entries()) {
+  color[version]=palette[i]||'hsl('+i*137%360+',75%,74%)'
+  names[version]=version.startsWith('1.2.0')?'Релиз':version.startsWith(capped?'1.2.8':'1.2.7')?'После оптимизации':'До оптимизации'
+}
+let phase='idle'
+function points(w,mode) {
+  const samples=[]
+  let t=0, sum=0, n=0
+  for (const ms of w.values) {
+    n++;sum+=ms;t+=ms
+    if (t>=(samples.length+1)*500 && samples.length<19) {
+      samples.push(mode==='ms'?sum/n:n*1000/sum)
+      n=0;sum=0
+    }
+  }
+  if(n) samples.push(mode==='ms'?sum/n:n*1000/sum)
+  return samples
+}
+function show(next) {
+  phase=next
+  for(const key of ['idle','move']) $(key).setAttribute('aria-pressed',String(key===phase))
+  const mode=$('metric').value
+  const stats=data.map(s=>s.phases[phase])
+  $('cards').innerHTML=data.map(({version},i)=>{
+    const r=stats[i].stats
+    return '<article style="--t:'+color[version]+'"><b>'+version+' · '+names[version]+'</b>'+
+      '<strong>'+fmt(r.fps)+' <span>FPS</span></strong><small>p95 &nbsp;'+fmt(r.p95Ms)+' мс</small></article>'
+  }).join('')
+  const baseline=data.findIndex(s=>s.version==='1.2.2')<0?0:data.findIndex(s=>s.version==='1.2.2')
+  $('change').textContent='Разница в FPS относительно '+data[baseline].version+' для '+data.filter(d=>d.version.startsWith(capped?'1.2.8':'1.2.7')).map(s=>{
+    const pct=100*(s.phases[phase].stats.fps/stats[baseline].stats.fps-1)
+    return s.version+' ('+(pct>0?'+':'')+fmt(pct,1)+'%)'
+  }).join(' и ')
+  const series=stats.map(r=>r.windows.map(w=>points(w,mode)))
+  const peak=Math.max(...series.flat(2))
+  const step=Math.ceil(peak/4)
+  let svg=''
+  for(let i=0;i<5;i++){
+    const y=219-48*i
+    svg+='<path d="M50 '+y+'H920" stroke="#35474e"/><text x="40" y="'+(y+5)+'" text-anchor="end">'+fmt(step*i,0)+'</text>'
+  }
+  for(let j=0;j<3;j++){
+    const start=53+j*293
+    svg+='<text x="'+(start+135)+'" y="248" text-anchor="middle">Отрезок '+(j+1)+'</text>'
+    series.forEach((r,i)=>{
+      const xy=r[j].map((v,x)=>(start+270*x/(r[j].length-1))+','+(219-48*v/step)).join(' ')
+      svg+='<polyline fill="none" stroke="'+color[data[i].version]+'" points="'+xy+'" stroke-linejoin="round" stroke-width="2.6"/>'
+    })
+  }
+  $('plot').innerHTML=svg
+  $('plot').setAttribute('aria-label',$('metric').selectedOptions[0].text+' за три отрезка')
+  $('legend').textContent=(mode==='ms'?'Среднее время кадра в миллисекундах. Ниже лучше.':'Частота кадров в секунду. Выше лучше.')+' Каждая точка охватывает примерно полсекунды.'
+  $('rows').innerHTML=data.map(({version},i)=>stats[i].windows.map((w,j)=>
+    '<tr><td style="color:'+color[version]+'">'+version+'</td><td>'+(j+1)+'</td><td>'+w.frames+'</td><td>'+
+    fmt(w.fps)+'</td><td>'+fmt(w.medianMs)+'</td><td>'+fmt(w.p95Ms)+'</td><td>'+fmt(w.p99Ms)+'</td><td>'+
+    fmt(Math.max(...w.values))+'</td><td>'+w.values.filter(ms=>ms>=100).length+'</td><td>'+
+    w.moved+' / 100</td><td>'+(w.gc0??'—')+'</td></tr>').join('')).join('')
+}
+const crashes=data.filter(d=>d.crash).map(d=>d.version)
+if(crashes.length){
+  $('exit').hidden=false
+  $('exit').textContent='После записи всех кадров при выходе из тестовых копий произошёл сбой ('+crashes.join(', ')+'). Время выхода в замер не входит.'
+}
+$('idle').onclick=()=>show('idle')
+$('move').onclick=()=>show('move')
+$('metric').onchange=()=>show(phase)
+show('idle')
+</script>
+</html>

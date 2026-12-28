@@ -1,0 +1,5 @@
+id,version,menu,menuBefore,menuGCms,loaded,loadedBefore,loadedGCms,played,playedBefore,playedGCms,returned,returnedBefore,returnedGCms,indices,vertices,readable,batches,indexAlive,remainingNodes,nodes,matchPrivate,peakPrivate,matchResident,peakResident,crashAfterExit
+A1,1.2.8,174.2,202.5,47,1586.1,1690,693,1599.4,1618,1002,802.5,1059.1,224,,,,,,,,4373.6,4566.3,3262.7,3367.6,true
+A2,1.2.8,170.6,172.1,47,1585.5,1692.1,589,1595.3,1617.8,565,802.5,1045.7,245,2066514,971271,315,315,true,52538,52538,4382.3,4590.9,3259.3,3361.7,true
+B1,1.2.9,174.1,202.4,43,1584,1691.4,621,1604,1624.1,880,809.7,1065.1,246,,,,,,,,4342.6,4549.1,3208.9,3309.5,true
+B2,1.2.9,170.8,180.6,44,1588.3,1693.8,878,1599.3,1621.2,552,803.9,1064.4,241,2066514,971271,0,315,true,0,52538,4574.1,4580.8,3331,3342.3,true

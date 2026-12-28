@@ -21,6 +21,12 @@ public class Probe {
             var other=(MessageBase)Activator.CreateInstance(type,true);
             other.Deserialize(reader);
             Check(reader.Position==data.Length);
+            byte[] extra=new byte[data.Length+1];
+            Array.Copy(data,extra,data.Length);
+            try{
+                ((MessageBase)Activator.CreateInstance(type,true)).Deserialize(new NetworkReader(extra));
+                throw new Exception("accepted trailing order bytes");
+            }catch(FormatException){}
             foreach(string name in new[]{"user","weapon","order","unit","point","normal"}){
                 if(name=="unit" && order.ToString()!="Track")continue;
                 if((name=="point"||name=="normal") && order.ToString()!="Point")continue;
@@ -29,5 +35,6 @@ public class Probe {
             }
             Console.WriteLine("{0} OK ({1} bytes)",order,data.Length);
         }
+        Console.WriteLine("PASS all ballista orders and rejection of trailing bytes");
     }
 }

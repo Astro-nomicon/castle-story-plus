@@ -20,8 +20,8 @@ public sealed class BoltSupply : NetworkBehaviour
     internal static void StoredBolts(Brix.Game.Faction faction,out int wooden,out int ironCount)
     {
         wooden=ironCount=0;
-        foreach(var s in sources){
-            if(!s || !s.depot || !s.isActiveAndEnabled || s.count<=0)continue;
+        foreach(var s in Stocked()){
+            if(!s || !s.depot || !s.isActiveAndEnabled)continue;
             var store=s.stock;
             if(!store || !store.affiliation || store.affiliation.faction!=faction)continue;
             // Transfers debit the source at delivery. Hide the carried bolt at pickup.
@@ -82,7 +82,7 @@ public sealed class BoltSupply : NetworkBehaviour
         return from && from.manual && from.picked && from.count>0 && w.isActiveAndEnabled &&
             w.Operable==null && w.recepteur.IsEmpty() && from.stock.affiliation.faction==w.affiliation.faction &&
             rack && rack.isActiveAndEnabled && rack.FreeSlots>0 &&
-            rack.GetComponent<CatapultOperations>().affiliation.faction==w.affiliation.faction;
+            rack.Operations.affiliation.faction==w.affiliation.faction;
     }
     internal static void Unload(Labor w,BallistaRack rack){
         if(!NetworkServer.active || !CanUnload(w,rack))return;
@@ -152,14 +152,23 @@ public sealed class BoltSupply : NetworkBehaviour
             .Finally(()=>{if(dest && dest.collecting==w)dest.collecting=null;}).ToNode;
     }
     void ReleaseManual(){
-        if(!manual)return;
-        if(!ReferenceEquals(courier,null))held.Remove(courier);
+        bool server=NetworkServer.active;
         var hands=manualHands;
+        if(server){
+            if(!manual)return;
+            if(!ReferenceEquals(courier,null))held.Remove(courier);
+            if(!ReferenceEquals(hands,null))cargo.Remove(hands);
+        }else{
+            // Both maps are server-only. A trip can outlive shutdown without
+            // running its Finally, so also drop any automatic cargo here.
+            held.Clear();
+            cargo.Clear();
+        }
         manualHands=null;
-        if(!ReferenceEquals(hands,null))cargo.Remove(hands);
         manual=picked=false;
         courier=null;
         hauler=default(NetworkInstanceId);
+        if(!server)return;
         if(isActiveAndEnabled){Lock();Changed();}
         if(hands && hands.isActiveAndEnabled)hands.UpdateCarrying();
     }
@@ -169,10 +178,33 @@ public sealed class BoltSupply : NetworkBehaviour
         Key prop;
         return normal==null && cargo.TryGetValue(worker,out prop)?prop:normal;
     }
-    Recepteur stock { get {return GetComponent<Recepteur>();} }
-    int Capacity {get{return depot ? stock.BaseCapacity.Value(new PlankBlock()) : 1;}}
+    Recepteur receiver;
+    Recepteur stock { get {
+        if(!receiver)receiver=GetComponent<Recepteur>();
+        return receiver;
+    } }
+    int Capacity {get{return depot ? stock.BaseCapacity.Value(typeof(PlankBlock)) : 1;}}
     BoltKind kind;
-    int count;
+    // Only membership is cached. Rebuilding in registration order keeps the
+    // tie-break for equidistant sources even when an empty bench refills.
+    static readonly List<BoltSupply> stocked=new List<BoltSupply>();
+    static bool stockedDirty;
+    int amount;
+    int count {
+        get{return amount;}
+        set{
+            if((value>0)!=(amount>0))stockedDirty=true;
+            amount=value;
+        }
+    }
+    static List<BoltSupply> Stocked(){
+        if(stockedDirty){
+            stocked.Clear();
+            foreach(var s in sources)if(s && s.count>0)stocked.Add(s);
+            stockedDirty=false;
+        }
+        return stocked;
+    }
     Labor courier;
     float retry;
 
@@ -286,10 +318,14 @@ public sealed class BoltSupply : NetworkBehaviour
         else if(stock.ExclusiveRessource!=null)stock.ResetDescriptions();
         else stock.ClearExclusions();
     }
-    void OnEnable(){if(!sources.Contains(this))sources.Add(this);}
+    void OnEnable(){
+        if(!sources.Contains(this))sources.Add(this);
+        if(count>0)stockedDirty=true;
+    }
     void Start(){
         if(NetworkServer.active && depot && (count>0 || filter!=BoltKind.Empty))Lock();
-        if(count>0)Show();
+        // A snapshot can arrive before the pallet's renderers are ready.
+        if(count>0){pileCapacity=-1;Show();}
     }
     void LateUpdate(){
         if(!NetworkServer.active)return;
@@ -313,13 +349,15 @@ public sealed class BoltSupply : NetworkBehaviour
         }
     }
     void OnDisable(){
-        if(manual && NetworkServer.active)ReleaseManual();
-        manual=false;
+        if(manual || !NetworkServer.active)ReleaseManual();
         sources.Remove(this);
+        stocked.Remove(this);
+        receiver=null;
         cleanup.Remove(this);
         misplaced=false;sorting=collecting=null;reviewAt=0;
         count=0;filter=kind=BoltKind.Empty;courier=null;retry=0;picked=false;
         if(display)Destroy(display);
+        display=null;
     }
     public override void OnStartServer(){BallistaNetwork.EnsureHandler();}
     public override bool OnSerialize(NetworkWriter w,bool initial){
@@ -339,17 +377,38 @@ public sealed class BoltSupply : NetworkBehaviour
         }
         Show();
     }
+    // Booking a courier alone changes no replicated field. If the trip was
+    // cancelled before pickup, release the local reservation without a packet.
+    void ReleaseCourier(){
+        bool carried=picked;
+        courier=null;
+        picked=false;
+        Lock();
+        if(carried)Changed();
+        else Show();
+    }
     static BallistaRack Template(){
         var key=new Brix.External.Factories.Factory.AssetKey("ObjetsDynamiques","CSP_Ballista");
         return Brix.External.Factories.Factory.Peek(key).GetComponent<BallistaRack>();
     }
     internal Vector3? bench;
+    // Mesh.vertices copies the entire bolt into a new managed array. Both
+    // placements only need the lowest point of the rotated model.
+    static readonly List<Vector3> boltVertices=new List<Vector3>();
+    static float BoltBottom(Mesh mesh,Quaternion rotation,Vector3 center){
+        mesh.GetVertices(boltVertices);
+        float lowest=float.PositiveInfinity;
+        for(int i=0;i<boltVertices.Count;i++)
+            lowest=Mathf.Min(lowest,(rotation*(boltVertices[i]-center)).y);
+        return lowest;
+    }
     internal static void OnBench(Transform bolt,Mesh mesh,Vector3 surface,BoltKind type){
         bolt.localRotation=Quaternion.AngleAxis(type==BoltKind.Iron?180f:90f,Vector3.up)*Quaternion.AngleAxis(-2.3f,Vector3.forward);
         bolt.localScale=Vector3.one*.48f;
-        float bottom=float.PositiveInfinity;
-        foreach(var v in mesh.vertices)bottom=Mathf.Min(bottom,(bolt.localRotation*(v-mesh.bounds.center)).y);
-        bolt.localPosition=surface-.48f*(bolt.localRotation*mesh.bounds.center+Vector3.up*bottom);
+        var rotation=bolt.localRotation;
+        var center=mesh.bounds.center;
+        float bottom=BoltBottom(mesh,rotation,center);
+        bolt.localPosition=surface-.48f*(rotation*center+Vector3.up*bottom);
     }
     Bounds PalletDeck(){
         var deck=new Bounds(Vector3.zero,new Vector3(2,0,2));
@@ -368,40 +427,65 @@ public sealed class BoltSupply : NetworkBehaviour
         }
         return deck;
     }
+    int pileCapacity,visible;
+    BoltKind pileKind;
+    float bottom;
     void Show(){
-        if(display)Destroy(display);
         int n=OnShelf;
-        if(n<=0)return;
-        display=Bundle(transform,Template(),kind,Math.Min(n,depot?Capacity:1));
-        if(!depot){
-            var item=display.transform.GetChild(0);
-            var flat=Template().variants[(int)kind-1];
-            item.GetComponent<MeshFilter>().sharedMesh=flat;
-            OnBench(item,flat,bench??Vector3.up*.89f,kind);
-            return;
+        int capacity=n>0?Capacity:0;
+        n=Math.Min(n,capacity);
+        if(display && (!depot || pileKind!=kind || pileCapacity!=capacity || n<=0)){
+            Destroy(display);
+            display=null;
         }
-        var pallet=PalletDeck();
-        var mesh=Template().variants[(int)kind-1];
+        if(n<=0)return;
+        // A pickup and the following debit have the same visible count.
+        // Keep the pile and toggle only the changed suffix of the pyramid.
+        if(display){
+            if(n==visible)return;
+            var root=display.transform;
+            int existing=root.childCount;
+            for(int i=n;i<visible;i++)root.GetChild(i).gameObject.SetActive(false);
+            for(int i=visible;i<n && i<existing;i++)root.GetChild(i).gameObject.SetActive(true);
+            visible=n;
+            if(n<=existing)return;
+        }
+        var rack=Template();
+        var mesh=rack.variants[(int)kind-1];
+        var material=rack.slots[6].GetComponent<MeshRenderer>().sharedMaterial;
+        if(!display){
+            display=new GameObject("Ballista bolts");
+            display.transform.SetParent(transform,false);
+            if(!depot){
+                OnBench(AddBolt(display.transform,mesh,material),mesh,bench??Vector3.up*.89f,kind);
+                return;
+            }
+        }
+        var pile=display.transform;
+        int first=pile.childCount;
         var bounds=mesh.bounds;
         int rows=1;
-        while(rows*(rows+1)/2<Math.Max(1,Capacity))rows++;
-        float scale=Mathf.Min(.62f,.93f*pallet.size.x/bounds.size.x,
-            .94f*pallet.size.z/(rows*bounds.size.z));
-        var pile=display.transform;
-        pile.localScale=Vector3.one*scale;
-        pile.localPosition=new Vector3(pallet.center.x,pallet.max.y,pallet.center.z);
-        // The point is wider than the tail. Rest both ends on the pallet.
+        while(rows*(rows+1)/2<capacity)rows++;
         var slope=Quaternion.AngleAxis(-2.3f,Vector3.forward);
-        float bottom=float.PositiveInfinity;
-        foreach(var v in mesh.vertices)bottom=Mathf.Min(bottom,(slope*(v-bounds.center)).y);
+        if(first==0){
+            pileKind=kind;pileCapacity=capacity;
+            var pallet=PalletDeck();
+            float scale=Mathf.Min(.62f,.93f*pallet.size.x/bounds.size.x,
+                .94f*pallet.size.z/(rows*bounds.size.z));
+            pile.localScale=Vector3.one*scale;
+            pile.localPosition=new Vector3(pallet.center.x,pallet.max.y,pallet.center.z);
+            // The point is wider than the tail. Rest both ends on the pallet.
+            bottom=BoltBottom(mesh,slope,bounds.center);
+        }
+        visible=n;
         int index=0;
-        for(int layer=0;layer<rows && index<pile.childCount;layer++){
+        for(int layer=0;layer<rows && index<n;layer++){
             int width=rows-layer;
-            for(int j=0;j<width && index<pile.childCount;j++){
+            for(int j=0;j<width && index<n;j++){
+                if(index++<first)continue;
                 // Fill each row from its centre before starting the next one.
                 int column=(width-1)/2+((j&1)==0 ? -j/2 : (j+1)/2);
-                var bolt=pile.GetChild(index++);
-                bolt.GetComponent<MeshFilter>().sharedMesh=mesh;
+                var bolt=AddBolt(pile,mesh,material);
                 bolt.localRotation=slope;
                 // The diamond heads touch at half their height in staggered rows.
                 bolt.localPosition=new Vector3(0,layer*bounds.extents.y-bottom,
@@ -409,18 +493,22 @@ public sealed class BoltSupply : NetworkBehaviour
             }
         }
     }
+    static Transform AddBolt(Transform parent,Mesh mesh,Material material){
+        var bolt=new GameObject("Bolt");
+        bolt.transform.SetParent(parent,false);
+        bolt.AddComponent<MeshFilter>().sharedMesh=mesh;
+        bolt.AddComponent<MeshRenderer>().sharedMaterial=material;
+        return bolt.transform;
+    }
     internal static GameObject Bundle(Transform worker, BallistaRack rack, BoltKind kind, int carried)
     {
         var bundle = new GameObject("Ballista bolts");
         bundle.transform.SetParent(worker, false);
 
         for (int i = 0; i < carried; i++) {
-            var bolt = new GameObject("Bolt");
-            bolt.transform.SetParent(bundle.transform, false);
             var mesh = rack.variants[12+(int)kind-1];
-            bolt.AddComponent<MeshFilter>().sharedMesh = mesh;
-            bolt.AddComponent<MeshRenderer>().sharedMaterial = rack.slots[6].GetComponent<MeshRenderer>().sharedMaterial;
-            bolt.transform.localPosition = new Vector3(0,.15f*(i/4),carried==1?0f:.18f*(i%4-1.5f)) - mesh.bounds.center;
+            var bolt=AddBolt(bundle.transform,mesh,rack.slots[6].GetComponent<MeshRenderer>().sharedMaterial);
+            bolt.localPosition = new Vector3(0,.15f*(i/4),carried==1?0f:.18f*(i%4-1.5f)) - mesh.bounds.center;
         }
         return bundle;
     }
@@ -428,7 +516,8 @@ public sealed class BoltSupply : NetworkBehaviour
     public static Node Fetch(CatapultOperations gun,Labor worker){return Node.Empty;}
     static Brix.Game.AI.InstructionType.LaborInstruction delivery;
     public static OrderPackage<Labor> Delivery(Labor worker){
-        if(!NetworkServer.active || !BallistaCrew.Free(worker) || Route(worker,false)==null)return null;
+        if(!NetworkServer.active || (cleanup.Count==0 && Stocked().Count==0) ||
+           !BallistaCrew.Free(worker) || Route(worker,false)==null)return null;
         if(delivery==null)delivery=new Brix.Game.AI.InstructionType.LaborInstruction("CSP_Bolts",
             Brix.UI.Icons.IconKey.FromString("CSP_WoodBolt"),w=>Route(w,true)??Node.Empty);
         return Order.Package.Of<Labor>(delivery,Labor.DecisionSource.Project);
@@ -462,13 +551,24 @@ public sealed class BoltSupply : NetworkBehaviour
         return item!=null && only.GetType()!=item.GetType() && receiver.IsExcluding(item);
     }
     bool Available(Labor worker){
-        return isActiveAndEnabled && !courier && !collecting && retry<=Time.time && stock && stock.affiliation.faction==worker.affiliation.faction;
+        return Available(worker.affiliation.faction,Time.time);
+    }
+    bool Available(Brix.Game.Faction faction,float now){
+        if(courier || collecting || retry>now || !isActiveAndEnabled)return false;
+        var store=stock;
+        return store && store.affiliation.faction==faction;
     }
     bool WrongBolts {get{return depot && count>0 && (stock.ExclusiveRessource!=null ||
         (filter!=BoltKind.Empty && filter!=kind));}}
+    // Empty means either kind is allowed, but only on a successful check.
+    bool TryDestination(out BoltKind only){
+        only=count>0?kind:filter;
+        if(!depot || sorting || WrongBolts || !stock.IsEmpty() || count>=Capacity)return false;
+        return only!=BoltKind.Empty || !stock.HasExclusions();
+    }
     bool Accepts(BoltKind k){
-        return depot && !sorting && !WrongBolts && count<Capacity && stock.IsEmpty() && (count>0?kind==k:
-            filter!=BoltKind.Empty?filter==k:!stock.HasExclusions() && !stock.ExcludeAll);
+        BoltKind only;
+        return TryDestination(out only) && (only==BoltKind.Empty || only==k);
     }
     static readonly List<BoltSupply> cleanup=new List<BoltSupply>();
     Labor sorting;
@@ -513,86 +613,147 @@ public sealed class BoltSupply : NetworkBehaviour
     struct ExchangePlan {
         public BoltSupply supply,back;
         public BallistaRack gun;
-        public void Consider(BallistaRack rack){
-            if(!supply || rack.ReturnKind==BoltKind.Empty)return;
-            if(!gun || Vector3.Distance(supply.transform.position,rack.transform.position) <
-                       Vector3.Distance(supply.transform.position,gun.transform.position))gun=rack;
+        public float score;
+        public Vector3 start;
+        public bool relocate;
+        BoltKind outgoing;
+        BoltSupply reuse;
+        Vector3 gunPosition;
+        float pickup,toGun,returnScore,toDepot;
+
+        public void Source(BoltSupply s,Vector3 worker){
+            bool wrong=s.WrongBolts;
+            var p=s.transform.position;
+            float distance=Vector3.Distance(worker,p);
+            float rank=(wrong?2:s.depot?0:1)*DedicatedBonus-distance;
+            if(rank<=score)return;
+            supply=s;start=p;score=rank;pickup=distance;
+            relocate=wrong || !s.depot;
         }
-        public float PlanReturn(Labor w){
-            if(!gun)return float.MaxValue;
-            var outgoing=gun.ReturnKind;
-            float best=float.MinValue;
-            BoltSupply reuse=null;
-            foreach(var d in sources){
-                if(!d || !d.depot || !d.Available(w) || d.sorting)continue;
-                if(d.kind==gun.Preferred && d.CanReuseFor(outgoing))reuse=d;
-                if(!d.Accepts(outgoing))continue;
-                int tier=d.filter==outgoing?2:d.count>0?1:0;
-                float rank=tier*DedicatedBonus-Vector3.Distance(gun.transform.position,d.transform.position);
-                if(rank>best){best=rank;back=d;}
+        public void Consider(BallistaRack rack,bool run){
+            if(!supply || (!run && gun))return;
+            var kind=rack.ReturnKind;
+            if(kind==BoltKind.Empty)return;
+            if(run){
+                var p=rack.transform.position;
+                float distance=Vector3.Distance(start,p);
+                if(gun && distance>=toGun)return;
+                gunPosition=p;toGun=distance;
             }
-            if(!back && reuse)back=supply=reuse;
-            if(!back)return float.MaxValue;
-            return Vector3.Distance(w.transform.position,supply.transform.position)+
-                Vector3.Distance(supply.transform.position,gun.transform.position)+
-                Vector3.Distance(gun.transform.position,back.transform.position);
+            gun=rack;outgoing=kind;
+        }
+        public bool ReturnTo(BoltSupply d,bool accepts,BoltKind only,bool run){
+            if(!gun)return false;
+            if(d.kind==gun.Preferred && d.CanReuseFor(outgoing)){
+                reuse=d;
+                return true;
+            }
+            if(!accepts || (only!=BoltKind.Empty && only!=outgoing))return false;
+            if(!run)return true;
+            float distance=Vector3.Distance(gunPosition,d.transform.position);
+            float rank=(d.filter==outgoing?2:d.count>0?1:0)*DedicatedBonus-distance;
+            if(!back || rank>returnScore){back=d;returnScore=rank;toDepot=distance;}
+            return true;
+        }
+        public float Length(Vector3 worker){
+            if(back)return pickup+toGun+toDepot;
+            if(!reuse)return float.MaxValue;
+            // Last eligible single-bolt pallet is the fallback in the original order.
+            back=supply=reuse;
+            var p=reuse.transform.position;
+            float leg=Vector3.Distance(p,gunPosition);
+            return Vector3.Distance(worker,p)+leg+leg;
+        }
+    }
+    struct StoragePlan {
+        public BoltSupply dest;
+        public float score;
+        public void Consider(BoltSupply s,Vector3 start,BoltSupply d,Vector3 end){
+            int tier=(s.depot?3:0)+(d.filter==s.kind?2:d.count>0?1:0);
+            float rank=tier*DedicatedBonus-Vector3.Distance(start,end);
+            if(!dest || rank>score){score=rank;dest=d;}
         }
     }
     static Node Route(Labor w,bool run){
-        // Keep one available source per type, so the search is linear in the
-        // number of depots and guns. Empty a misplaced stack or unblock a bench first.
-        BoltSupply woodSource=null,ironSource=null;
-        float woodScore=float.MinValue,ironScore=float.MinValue;
+        // PackageFor only asks whether work exists. Recheck all reservations
+        // when starting the order: another worker may have claimed a source.
+        var stockedSources=Stocked();
+        if(stockedSources.Count==0)return Tidy(w,run);
+        var faction=w.affiliation.faction;
         var pos=w.transform.position;
-        foreach(var s in sources){
-            if(!s || s.count<=0 || s.sorting || !s.Available(w))continue;
-            float score=(s.WrongBolts?2:s.depot?0:1)*DedicatedBonus-Vector3.Distance(pos,s.transform.position);
-            if(s.kind==BoltKind.Wood && score>woodScore){woodScore=score;woodSource=s;}
-            if(s.kind==BoltKind.Iron && score>ironScore){ironScore=score;ironSource=s;}
+        float now=Time.time;
+        var woodPlan=new ExchangePlan{score=float.MinValue};
+        var ironPlan=new ExchangePlan{score=float.MinValue};
+        foreach(var s in stockedSources){
+            if(!s || s.sorting || !s.Available(faction,now))continue;
+            if(s.kind==BoltKind.Wood)woodPlan.Source(s,pos);
+            if(s.kind==BoltKind.Iron)ironPlan.Source(s,pos);
         }
-        if(!woodSource && !ironSource)return Tidy(w,run);
-        // Full racks use the same finished bolts as normal deliveries.
-        // PlanReturn still reserves a pallet for the displaced bolt.
-        var woodPlan=new ExchangePlan{ supply=woodSource };
-        var ironPlan=new ExchangePlan{ supply=ironSource };
+        if(!woodPlan.supply && !ironPlan.supply)return Tidy(w,run);
+
         BallistaRack gun=null;
-        BoltSupply source=null,dest=null;
+        BoltSupply source=null;
         float best=float.MinValue;
         foreach(var rack in BallistaRack.All){
-            if(!rack || !rack.isActiveAndEnabled || rack.Carrier ||
-                rack.GetComponent<CatapultOperations>().affiliation.faction!=w.affiliation.faction)continue;
+            if(!rack || !rack.isActiveAndEnabled || rack.Carrier)continue;
+            if(rack.FreeSlots==0 && rack.Preferred==BoltKind.Empty)continue;
+            if(rack.Operations.affiliation.faction!=faction)continue;
             if(rack.FreeSlots==0){
-                if(rack.Preferred==BoltKind.Wood)woodPlan.Consider(rack);
-                if(rack.Preferred==BoltKind.Iron)ironPlan.Consider(rack);
+                if(rack.Preferred==BoltKind.Wood)woodPlan.Consider(rack,run);
+                if(rack.Preferred==BoltKind.Iron)ironPlan.Consider(rack,run);
                 continue;
             }
-            var candidate=rack.Preferred==BoltKind.Wood && woodSource ? woodSource :
-                rack.Preferred==BoltKind.Iron && ironSource ? ironSource :
-                woodScore>=ironScore ? woodSource : ironSource;
+            if(!run)return Node.Empty;
+            bool useWood=woodPlan.score>=ironPlan.score;
+            if(rack.Preferred==BoltKind.Wood && woodPlan.supply)useWood=true;
+            if(rack.Preferred==BoltKind.Iron && ironPlan.supply)useWood=false;
+            var candidate=useWood?woodPlan.supply:ironPlan.supply;
+            var start=useWood?woodPlan.start:ironPlan.start;
             int tier=candidate.kind==rack.Preferred?2:rack.Preferred==BoltKind.Empty?1:0;
-            float score=tier*DedicatedBonus-Vector3.Distance(candidate.transform.position,rack.transform.position);
+            float score=tier*DedicatedBonus-Vector3.Distance(start,rack.transform.position);
             if(score>best){best=score;source=candidate;gun=rack;}
         }
-        // Consider both directions independently: one return depot may be full.
-        if(!gun || source.kind!=gun.Preferred){
-            float woodDistance=woodPlan.PlanReturn(w);
-            float ironDistance=ironPlan.PlanReturn(w);
-            var plan=woodDistance<ironDistance?woodPlan:ironPlan;
-            if(plan.back)return run?plan.supply.Trip(w,null,plan.gun,plan.back):Node.Empty;
-        }
-        if(gun)return run?source.Trip(w,null,gun):Node.Empty;
-        // Never bounce ordinary stock between two unfiltered pallets.
-        for(int i=0;i<2;i++){
-            var s=i==0?woodSource:ironSource;
-            if(!s || (s.depot && !s.WrongBolts))continue;
+        if(gun && source.kind==gun.Preferred)return source.Trip(w,null,gun);
+
+        // A pallet can receive a displaced bolt or a direct delivery. Test
+        // capacity, faction and exclusions just once for both bolt types.
+        bool moveWood=!gun && woodPlan.relocate, moveIron=!gun && ironPlan.relocate;
+        var woodStore=new StoragePlan();
+        var ironStore=new StoragePlan();
+        if(woodPlan.gun || ironPlan.gun || moveWood || moveIron){
             foreach(var d in sources){
-                if(!d || d==s || !d.depot || !d.Available(w) || !d.Accepts(s.kind))continue;
-                int tier=(s.depot?3:0)+(d.filter==s.kind?2:d.count>0?1:0);
-                float score=tier*DedicatedBonus-Vector3.Distance(s.transform.position,d.transform.position);
-                if(score>best){best=score;source=s;dest=d;}
+                if(!d || !d.depot || d.sorting || !d.Available(faction,now))continue;
+                BoltKind only;
+                bool accepts=d.TryDestination(out only);
+                bool exchange=woodPlan.ReturnTo(d,accepts,only,run);
+                exchange|=ironPlan.ReturnTo(d,accepts,only,run);
+                if(exchange){
+                    if(!run)return Node.Empty;
+                    // Any valid exchange outranks moving a bolt into storage.
+                    moveWood=moveIron=false;
+                }
+                if(!accepts)continue;
+                bool woodOK=moveWood && d!=woodPlan.supply && only!=BoltKind.Iron;
+                bool ironOK=moveIron && d!=ironPlan.supply && only!=BoltKind.Wood;
+                if(!woodOK && !ironOK)continue;
+                if(!run)return Node.Empty;
+                var end=d.transform.position;
+                if(woodOK)woodStore.Consider(woodPlan.supply,woodPlan.start,d,end);
+                if(ironOK)ironStore.Consider(ironPlan.supply,ironPlan.start,d,end);
             }
         }
-        if(dest)return run?source.Trip(w,dest,null):Node.Empty;
+        // Equal lengths favor the iron exchange. Equal storage scores keep
+        // wood first, as when the old search completed its wood pass first.
+        if(run){
+            float woodDistance=woodPlan.Length(pos);
+            float ironDistance=ironPlan.Length(pos);
+            if(woodDistance<ironDistance)return woodPlan.supply.Trip(w,null,woodPlan.gun,woodPlan.back);
+            if(ironPlan.back)return ironPlan.supply.Trip(w,null,ironPlan.gun,ironPlan.back);
+            if(gun)return source.Trip(w,null,gun);
+            if(woodStore.dest && (!ironStore.dest || woodStore.score>=ironStore.score))
+                return woodPlan.supply.Trip(w,woodStore.dest,null);
+            if(ironStore.dest)return ironPlan.supply.Trip(w,ironStore.dest,null);
+        }
         return Tidy(w,run);
     }
     Node Trip(Labor w,BoltSupply dest,BallistaRack rack,BoltSupply back=null){
@@ -605,7 +766,7 @@ public sealed class BoltSupply : NetworkBehaviour
         Func<bool> valid=()=>this && w && !manual && isActiveAndEnabled && count>0 && courier==w &&
             stock.affiliation.faction==w.affiliation.faction &&
             ((dest && dest.courier==w && dest.stock.affiliation.faction==w.affiliation.faction) ||
-             (rack && rack.Carrier==w && rack.GetComponent<CatapultOperations>().affiliation.faction==w.affiliation.faction));
+             (rack && rack.Carrier==w && rack.Operations.affiliation.faction==w.affiliation.faction));
         Action<BoltKind> showCargo=k=>{
             if(bundle)Destroy(bundle);
             var prop=Ballista.carried[(int)k-1];
@@ -691,18 +852,13 @@ public sealed class BoltSupply : NetworkBehaviour
             NavigationNodes.RunToExactly(w,Location.LeadingTo(back.transform.position,2,true)):Node.Empty));
         return trip.Finally(()=>{
                 if(bundle)Destroy(bundle);
-                if(booked && back && back!=this && back.courier==w){
-                    back.courier=null;
-                    back.picked=false;
-                    back.Lock();back.Changed();
-                }
+                if(booked && back && back!=this && back.courier==w)back.ReleaseCourier();
                 bool resetHands=!ReferenceEquals(hands,null) && cargo.Remove(hands);
                 if(rack && rack.Carrier==w){rack.Carrier=null;rack.GetComponent<BallistaNetwork>().Carry(null,BoltKind.Empty,0);}
                 if(dest && dest.courier==w){dest.courier=null;dest.Lock();}
                 if(this && !manual && courier==w){
-                    courier=null;picked=false;
                     if(!delivered)retry=Time.time+5;
-                    Lock();Changed();
+                    ReleaseCourier();
                 }
                 if(resetHands && hands && hands.isActiveAndEnabled)hands.UpdateCarrying();
             }).ToNode;

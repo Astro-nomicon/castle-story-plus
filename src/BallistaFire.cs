@@ -41,7 +41,7 @@ public sealed class BallistaFire : MonoBehaviour
     }
 
     void OnDestroy() { if (stringMesh) Destroy(stringMesh); }
-    void OnDisable() { released = previous = -1; hovering = false;  if(path) path.enabled=false; }
+    void OnDisable() { released = previous = -1; hovering = pathVisible = false; if(path) path.enabled=false; }
 
     internal void SetString(float draw)
     {
@@ -58,8 +58,9 @@ public sealed class BallistaFire : MonoBehaviour
     }
 
     LineRenderer path;
+    Vector3[] pathPoints;
     static Material pathMaterial;
-    bool hovering,overEnemy;
+    bool hovering,overEnemy,pathVisible;
     Vector3 cursor;
     float turnSpeed;
 
@@ -75,14 +76,14 @@ public sealed class BallistaFire : MonoBehaviour
     {
         var fire=gun.GetComponent<BallistaFire>();
         if(!fire){gun.ArreterDeViser();return;}
-        fire.hovering=false;
+        fire.hovering=fire.pathVisible=false;
         if(fire.path)fire.path.enabled=false;
     }
 
     void LateUpdate()
     {
 
-        if (path) path.enabled=false;
+        pathVisible=false;
         if (NetworkServer.active) {
             AimAndFire();
             rack.UpdateOperator();
@@ -90,10 +91,11 @@ public sealed class BallistaFire : MonoBehaviour
         } else {
             sync.Render(frame,bow);
             rack.UpdateOperator();
-            if(!hovering && Selected() && aim.FixedPoint && aim.HasTarget)ShowPath(aim.Point);
+            if(!hovering && aim.FixedPoint && aim.HasTarget && Selected())ShowPath(aim.Point);
         }
         // Preview belongs to the picking player. Never publish its pose or shoot at it.
         if(hovering && !overEnemy)ShowPath(cursor);
+        if(path && path.enabled!=pathVisible)path.enabled=pathVisible;
     }
 
     internal static Vector3 StartTip(Transform bow, Vector3 exit)
@@ -114,21 +116,23 @@ public sealed class BallistaFire : MonoBehaviour
         exit=velocity=Vector3.zero; time=0;
         var delta=target-bow.position;
         var flat=Vector3.ProjectOnPlane(delta,Vector3.up);
-        if (flat.sqrMagnitude<100 || flat.sqrMagnitude>3600 || delta.sqrMagnitude<.0001f) return false;
-        if (flat.sqrMagnitude>.0001f) frame.rotation=Quaternion.LookRotation(flat)*Quaternion.Euler(0,-90,0);
+        float rangeSquared=flat.sqrMagnitude;
+        if (rangeSquared<100 || rangeSquared>3600 || delta.sqrMagnitude<.0001f) return false;
+        frame.rotation=Quaternion.LookRotation(flat)*Quaternion.Euler(0,-90,0);
         // Keep the launch point in front of the pivot and short of close targets.
+        var gravity=Physics.gravity;
+        float maxProjection=.82f*delta.sqrMagnitude;
         float pitch=Mathf.Atan2(delta.y,flat.magnitude)*Mathf.Rad2Deg;
         for(int i=0;i<5;i++){
             bow.localRotation=Quaternion.AngleAxis(pitch-Incline,Vector3.forward);
             var muzzle=bow.TransformPoint(Tip+Stroke);
-            exit=muzzle;
-            if(Vector3.Dot(muzzle-bow.position,delta)>.82f*delta.sqrMagnitude ||
-               Vector3.Dot(muzzle-bow.position,delta)<=0 || flat.magnitude<3.6f)
-                exit=bow.position+delta*.65f;
+            var origin=bow.position;
+            float projection=Vector3.Dot(muzzle-origin,delta);
+            exit=projection>maxProjection || projection<=0 ? origin+delta*.65f : muzzle;
             var remaining=target-exit;
             time=Mathf.Max(.01f,Mathf.Max(Vector3.ProjectOnPlane(remaining,Vector3.up).magnitude,
                 Mathf.Abs(remaining.y))/Speed);
-            velocity=remaining/time-Physics.gravity*(.5f*time);
+            velocity=remaining/time-gravity*(.5f*time);
             pitch=Mathf.Atan2(velocity.y,Vector3.ProjectOnPlane(velocity,Vector3.up).magnitude)*Mathf.Rad2Deg;
         }
         return true;
@@ -156,13 +160,16 @@ public sealed class BallistaFire : MonoBehaviour
             path.useWorldSpace=true;
             path.startWidth=.055f;path.endWidth=.035f;
             path.startColor=path.endColor=new Color(1f,.79f,.12f,.92f);
-            path.positionCount=33;
+            pathPoints=new Vector3[33];
+            path.positionCount=pathPoints.Length;
         }
-        path.enabled=true;
-        for(int i=0;i<=32;i++){
+        pathVisible=true;
+        var gravity=Physics.gravity;
+        for(int i=0;i<pathPoints.Length;i++){
             float t=time*i/32f;
-            path.SetPosition(i,exit+velocity*t+Physics.gravity*(.5f*t*t));
+            pathPoints[i]=exit+velocity*t+gravity*(.5f*t*t);
         }
+        path.SetPositions(pathPoints);
     }
 
     void AimAndFire()
@@ -182,7 +189,7 @@ public sealed class BallistaFire : MonoBehaviour
         float step=turnSpeed*Time.deltaTime;
         frame.rotation=Quaternion.RotateTowards(before,desired,step);
         bow.localRotation=Quaternion.RotateTowards(elevation,tilt,step);
-        if(!hovering && Selected() && aim.FixedPoint)DrawPath(exit,velocity,time);
+        if(!hovering && aim.FixedPoint && Selected())DrawPath(exit,velocity,time);
         if(Quaternion.Angle(before,desired)>step+.1f || Quaternion.Angle(elevation,tilt)>step+.1f)return;
         frame.rotation=desired;
         bow.localRotation=tilt;
@@ -215,7 +222,7 @@ public sealed class BallistaBolt : MonoBehaviour
     float launchTime, flight;
     int mask;
     float damage;
-    readonly HashSet<int> struck = new HashSet<int>();
+    HashSet<int> struck;
 
     public void Launch(BoltKind kind, GameObject weapon, GameObject worker, Transform bow,
                        Vector3 localTip, Vector3 muzzle, Vector3 speed)
@@ -266,19 +273,40 @@ public sealed class BallistaBolt : MonoBehaviour
         source.GetComponent<BallistaNetwork>().Strike(Kind,type,hit.point,pose,unit);
     }
 
+    // The usual flight segment is empty or has a single hit. Two results
+    // can mean a truncated query, so keep the full search and its original
+    // tie order for every multi-hit segment. Unity 5.6 hits hold colliders.
+    static readonly RaycastHit[] probe=new RaycastHit[2];
+    static int Sweep(Vector3 origin,Vector3 direction,float length,int mask,
+                     out RaycastHit single,out RaycastHit[] multiple)
+    {
+        int count=Physics.RaycastNonAlloc(origin,direction,probe,length,mask,QueryTriggerInteraction.Collide);
+        single=probe[0];
+        probe[0]=default(RaycastHit);
+        multiple=null;
+        if(count<2)return count;
+        probe[1]=default(RaycastHit);
+        multiple=Physics.RaycastAll(origin,direction,length,mask,QueryTriggerInteraction.Collide);
+        if(multiple.Length>1)System.Array.Sort(multiple,(a,b)=>a.distance.CompareTo(b.distance));
+        return multiple.Length;
+    }
+
     bool Advance(Vector3 point, Quaternion rotation)
     {
         var segment = point - last;
         if (segment.sqrMagnitude < 1e-10f) return true;
-        var hits = Physics.RaycastAll(last, segment.normalized, segment.magnitude, mask, QueryTriggerInteraction.Collide);
-        if (hits.Length > 1) System.Array.Sort(hits, (a,b) => a.distance.CompareTo(b.distance));
-        foreach (var hit in hits) {
+        RaycastHit single;
+        RaycastHit[] hits;
+        int count=Sweep(last,segment.normalized,segment.magnitude,mask,out single,out hits);
+        for(int i=0;i<count;i++) {
+            var hit=hits==null ? single : hits[i];
             if (!hit.collider || (source && hit.collider.transform.IsChildOf(source.transform)) ||
                 (shooter && hit.collider.transform.IsChildOf(shooter.transform))) continue;
             var victim = SignificantParent<DamageReceiver>.Of(hit);
             var character=victim as BricktronDamageReceiver;
             if (victim) {
                 if (CombatRules.ArrowShootThroughAllies && shooter && Affiliation.IsAllied(shooter, victim.gameObject)) continue;
+                if (struck==null) struck=new HashSet<int>();
                 if (!struck.Add(victim.GetInstanceID())) continue;
                 bool unit = victim is BricktronDamageReceiver;
                 bool through = Kind == BoltKind.Iron && unit && shooter && Affiliation.IsEnemy(shooter, victim.gameObject);

@@ -93,8 +93,9 @@ public sealed class BallistaAim : MonoBehaviour
 
     bool Enemy(BricktronDamageReceiver hp)
     {
-        return hp && hp.gameObject.activeInHierarchy && hp.CurrentHP > 0 && !hp.IsInvincible &&
-            Affiliation.IsEnemy(gameObject, hp.gameObject);
+        if (!hp) return false;
+        var unit = hp.gameObject;
+        return unit.activeInHierarchy && hp.CurrentHP > 0 && !hp.IsInvincible && Affiliation.IsEnemy(gameObject, unit);
     }
 
     static Vector3 Center(BricktronDamageReceiver hp)
@@ -102,9 +103,9 @@ public sealed class BallistaAim : MonoBehaviour
         return hp.transform.position + Vector3.up;
     }
 
-    float DistanceSquared(Vector3 position)
+    static float DistanceSquared(Vector3 position,Vector3 origin)
     {
-        Vector3 diff = position - transform.position;
+        Vector3 diff = position - origin;
         return diff.x * diff.x + diff.z * diff.z;
     }
 
@@ -113,26 +114,47 @@ public sealed class BallistaAim : MonoBehaviour
         return distanceSquared >= 100f && distanceSquared <= 3600f;
     }
 
-    void FindTarget()
+    Vector3 FindTarget()
     {
         float bestHp = 0, nearest = float.PositiveInfinity;
         target = null;
+        var best = Vector3.zero;
+        var origin = transform.position;
+        // Relations are sampled afresh on each scan. Adjacent units often
+        // belong to the same faction, particularly during an invasion.
+        Faction owner = null, last = null;
+        bool haveOwner = false, hostile = false;
         var units = UnitBars.Units;
         for (int i = 0; i < units.Count; ++i) {
             var hp = units[i] as BricktronDamageReceiver;
-            if (!hp || hp.CurrentHP < bestHp) continue;
-            float distance = DistanceSquared(hp.transform.position);
-            if (!InRange(distance) || (hp.CurrentHP == bestHp && distance >= nearest) || !Enemy(hp)) continue;
+            if (!hp) continue;
+            float health = hp.CurrentHP;
+            if (!(health > 0) || health < bestHp) continue;
+            var position = hp.transform.position;
+            float distance = DistanceSquared(position,origin);
+            if (!InRange(distance) || (health == bestHp && distance >= nearest)) continue;
+            var unit = hp.gameObject;
+            if (!unit.activeInHierarchy || hp.IsInvincible) continue;
+            if (!haveOwner) { owner=Faction.GetFaction(gameObject); haveOwner=true; }
+            var faction = Faction.GetFaction(unit);
+            if (!ReferenceEquals(faction,last)) {
+                last = faction;
+                hostile = Affiliation.IsEnemy(owner,faction);
+            }
+            if (!hostile) continue;
             target = hp;
-            bestHp = hp.CurrentHP;
+            best = position;
+            bestHp = health;
             nearest = distance;
         }
         nextScan = Time.time + .25f;
+        return target ? best + Vector3.up : Vector3.zero;
     }
 
     // Terrain picking can return a block well behind the visible character.
     // Test the live camera ray against the unit before accepting that block.
-    BricktronDamageReceiver PickEnemy(VoxelRaycastHit cursor)
+    RaycastHit[] hoverHits;
+    BricktronDamageReceiver PickEnemy(VoxelRaycastHit cursor,bool hover=false)
     {
         var obj=cursor.HitRelevantGameObject;
         var direct=obj ? obj.GetComponentInParent<BricktronDamageReceiver>() : null;
@@ -144,11 +166,22 @@ public sealed class BallistaAim : MonoBehaviour
         if(!cursor.HasHit || limit<1f)limit=cam ? cam.farClipPlane : 500f;
         int layers=(1<<(int)UnityLayer.UnitPhysics)|(1<<(int)UnityLayer.UnitsPicking);
         BricktronDamageReceiver best=null;
-        foreach(var hit in Physics.RaycastAll(ray,limit,layers,QueryTriggerInteraction.Collide)){
+        // Hover only needs a yes/no answer. Keep the original hit ordering
+        // on confirmation and retry a saturated buffer with the full query.
+        if(hover && hoverHits==null)hoverHits=new RaycastHit[16];
+        int count=hover ? Physics.RaycastNonAlloc(ray,hoverHits,limit,layers,QueryTriggerInteraction.Collide) : 0;
+        var hits=hoverHits;
+        if(!hover || count==hits.Length){
+            hits=Physics.RaycastAll(ray,limit,layers,QueryTriggerInteraction.Collide);
+            count=hits.Length;
+        }
+        for(int i=0;i<count;i++){
+            var hit=hits[i];
             if(!hit.collider || hit.distance>limit)continue;
             var hp=SignificantParent<DamageReceiver>.Of(hit) as BricktronDamageReceiver;
             if(!hp)hp=hit.collider.GetComponentInParent<BricktronDamageReceiver>();
             if(!Enemy(hp))continue;
+            if(hover)return hp;
             best=hp;
             limit=hit.distance;
         }
@@ -159,16 +192,18 @@ public sealed class BallistaAim : MonoBehaviour
         for(int i=0;i<units.Count;i++){
             var hp=units[i] as BricktronDamageReceiver;
             if(!hp || !hp.gameObject.activeInHierarchy)continue;
-            var offset=Center(hp)-ray.origin;
+            var center=Center(hp);
+            var offset=center-ray.origin;
             float depth=Vector3.Dot(offset,ray.direction);
             if(depth<=0f || depth>limit+2f || (offset-ray.direction*depth).sqrMagnitude>6.25f)continue;
             if(!Enemy(hp))continue;
             var skin=hp.GetComponentInChildren<SkinnedMeshRenderer>();
             float distance;
             var bounds=skin && skin.enabled && skin.bounds.size.sqrMagnitude>.1f ?
-                skin.bounds : new Bounds(Center(hp),new Vector3(1.35f,2.2f,1.35f));
+                skin.bounds : new Bounds(center,new Vector3(1.35f,2.2f,1.35f));
             bounds.Expand(.18f);
             if(!bounds.IntersectRay(ray,out distance) || distance>limit)continue;
+            if(hover)return hp;
             best=hp;
             limit=distance;
         }
@@ -176,7 +211,7 @@ public sealed class BallistaAim : MonoBehaviour
     }
 
     internal bool HoverEnemy(VoxelRaycastHit hit){
-        return PickEnemy(hit)!=null;
+        return PickEnemy(hit,true)!=null;
     }
 
     // Hover never replaces a committed target.
@@ -201,7 +236,7 @@ public sealed class BallistaAim : MonoBehaviour
     internal void SetManual(BricktronDamageReceiver unit, Vector3 position, Vector3 normal)
     {
         if (unit && !Enemy(unit)) return;
-        if(!InRange(DistanceSquared(unit ? unit.transform.position : position))){
+        if(!InRange(DistanceSquared(unit ? unit.transform.position : position,transform.position))){
             ResetAim();
             running=false;
             ClearPreview();
@@ -228,22 +263,32 @@ public sealed class BallistaAim : MonoBehaviour
             return false;
         } else if (mode == Mode.Point) {
             position = point;
-        } else {
-            if (mode == Mode.Auto) {
-                bool ready = rack.Loaded != BoltKind.Empty && GetComponent<CatapultOperations>().Operator;
-                if (Time.time >= nextScan || (ready && !wasReady) ||
-                    (target && (!Enemy(target) || !InRange(DistanceSquared(target.transform.position)))))
-                    FindTarget();
-                wasReady = ready;
+        } else if (mode == Mode.Auto) {
+            bool ready = rack.Loaded != BoltKind.Empty && rack.Operations.Operator;
+            bool rescan = Time.time >= nextScan || (ready && !wasReady);
+            wasReady = ready;
+            if (!rescan) {
                 if (!target) return false;
-            } else if (!Enemy(target) || target.netId != targetId) {
+                if (Enemy(target)) {
+                    position = Center(target);
+                    if (InRange(DistanceSquared(position,transform.position))) {
+                        HasTarget = true;
+                        return true;
+                    }
+                }
+            }
+            position = FindTarget();
+            HasTarget = target;
+            return HasTarget;
+        } else {
+            if (!Enemy(target) || target.netId != targetId) {
                 ResetAim();
                 running=false;
                 return false;
             }
             position = Center(target);
         }
-        HasTarget = InRange(DistanceSquared(position));
+        HasTarget = InRange(DistanceSquared(position,transform.position));
         return HasTarget;
     }
 

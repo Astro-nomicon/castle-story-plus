@@ -13,7 +13,7 @@ public sealed class BoltEffects : MonoBehaviour
     float age;
     internal static void Sound(Vector3 p,bool hit,BoltKind kind)
     {
-        var camera=Camera.main;
+        var camera=StoryProbe.MainCamera();
         if(!camera || BoltSound.Level(p,camera,hit)<=0f)return;
         int k=(hit?2:0)+(kind==BoltKind.Iron?1:0);
         if(!sounds[k]){
@@ -43,7 +43,7 @@ public sealed class BoltEffects : MonoBehaviour
     }
     internal static void Impact(Vector3 p,BoltKind kind,BoltHit hit,Quaternion pose,GameObject unit,BallistaRack rack)
     {
-        if(!Camera.main)return;
+        if(!StoryProbe.MainCamera())return;
         Sound(p,true,kind);
         var axis=(pose*BallistaFire.Stroke).normalized;
         if(hit==BoltHit.Surface || (hit==BoltHit.Unit && kind==BoltKind.Wood && unit)){
@@ -154,12 +154,12 @@ public sealed class BoltSound : MonoBehaviour
     {
         source=audioSource;
         impact=hit;
-        source.volume=Level(transform.position,Camera.main,impact);
+        source.volume=Level(transform.position,StoryProbe.MainCamera(),impact);
         source.Play();
     }
     void Update()
     {
         if(!source || !source.isPlaying){Destroy(gameObject);return;}
-        source.volume=Level(transform.position,Camera.main,impact);
+        source.volume=Level(transform.position,StoryProbe.MainCamera(),impact);
     }
 }

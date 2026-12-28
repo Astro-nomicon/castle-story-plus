@@ -25,8 +25,10 @@ public sealed class BallistaNetwork : NetworkBehaviour
         public override void Deserialize(NetworkReader r)
         {
             user = r.ReadNetworkId(); weapon = r.ReadNetworkId(); order = (BallistaOrder)r.ReadByte();
+            if (order > BallistaOrder.Staff) throw new System.FormatException();
             if (order == BallistaOrder.Track) unit = r.ReadNetworkId();
             if (order == BallistaOrder.Point) { point = r.ReadVector3(); normal = r.ReadVector3(); }
+            if (r.Position != r.Length) throw new System.FormatException();
         }
     }
 
@@ -65,16 +67,20 @@ public sealed class BallistaNetwork : NetworkBehaviour
         catch (System.Exception) { return; }
         var player = NetworkServer.FindLocalObject(packet.user);
         var user = player ? player.GetComponent<User>() : null;
-        if (!user || user.connectionToClient != msg.conn) return;
+        if (!user || user.connectionToClient != msg.conn || !user.LevelReady) return;
         var obj = NetworkServer.FindLocalObject(packet.weapon);
+        // A queued order can arrive while the old scene is losing its faction.
+        var affiliation = obj ? obj.GetComponent<Brix.Game.Components.AffiliationComponent>() : null;
+        var faction = affiliation ? affiliation.faction : null;
+        if (!faction || !faction.OwnerSyncList.Contains(player)) return;
         if(packet.order==BallistaOrder.WoodStore || packet.order==BallistaOrder.IronStore){
-            var depot=obj?obj.GetComponent<BoltSupply>():null;
-            if(depot && depot.isActiveAndEnabled && Affiliation.IsOwnedBy(obj,player))
+            var depot=obj.GetComponent<BoltSupply>();
+            if(depot && depot.isActiveAndEnabled)
                 depot.Filter(packet.order==BallistaOrder.WoodStore?BoltKind.Wood:BoltKind.Iron);
             return;
         }
-        var weapon = obj ? obj.GetComponent<BallistaNetwork>() : null;
-        if (!weapon || !weapon.isActiveAndEnabled || !Affiliation.IsOwnedBy(obj, player)) return;
+        var weapon = obj.GetComponent<BallistaNetwork>();
+        if (!weapon || !weapon.isActiveAndEnabled) return;
         var unit = packet.order == BallistaOrder.Track ? NetworkServer.FindLocalObject(packet.unit) : null;
         weapon.Apply(packet, unit ? unit.GetComponent<BricktronDamageReceiver>() : null);
     }
@@ -117,9 +123,17 @@ public sealed class BallistaNetwork : NetworkBehaviour
     NetworkInstanceId target, carrier;
     Vector3 point;
     Quaternion yaw, elevation;
-    bool received;
+    bool received, sampled;
     float nextUpdate;
-    const uint StateChanged = 1, ShotsChanged = 2, ImpactsChanged = 4;
+    // Keep frequent changes in the single-byte range of UNet's packed mask.
+    // The full initial record has no mask and keeps the original field order.
+    const uint DrawChanged = 1, RackChanged = 2, FlagsChanged = 4, TargetChanged = 8,
+               PointChanged = 16, YawChanged = 32, ElevationChanged = 64, CargoChanged = 128,
+               FirstShot = 256, SecondShot = 512, ImpactsChanged = 1024;
+    const uint AimChanged = FlagsChanged | TargetChanged | PointChanged;
+    const uint PoseChanged = YawChanged | ElevationChanged | DrawChanged;
+    const uint ShotsChanged = FirstShot | SecondShot;
+    const uint Initial = AimChanged | PoseChanged | RackChanged | CargoChanged | ShotsChanged;
     struct ImpactEvent {
         public uint number;
         public float time;
@@ -181,9 +195,12 @@ public sealed class BallistaNetwork : NetworkBehaviour
 
     internal void Carry(GameObject worker, BoltKind kind, int count)
     {
-        carrier = worker ? worker.GetComponent<NetworkIdentity>().netId : default(NetworkInstanceId);
-        cargo = (byte)((int)kind | count << 2);
-        SetDirtyBit(StateChanged);
+        var id = worker ? worker.GetComponent<NetworkIdentity>().netId : default(NetworkInstanceId);
+        byte amount = (byte)((int)kind | count << 2);
+        if (carrier == id && cargo == amount) return;
+        carrier = id;
+        cargo = amount;
+        SetDirtyBit(CargoChanged);
     }
 
     internal void Publish(Transform frame, Transform bow, float tension)
@@ -192,17 +209,32 @@ public sealed class BallistaNetwork : NetworkBehaviour
         for (int i=0; i<shots.Length; ++i) {
             if (shots[i] != null && !shots[i].projectile) {
                 shots[i] = null;
-                SetDirtyBit(ShotsChanged);
+                SetDirtyBit(FirstShot << i);
             }
         }
         if (Time.unscaledTime < nextUpdate) return;
         nextUpdate = Time.unscaledTime + .05f;
+        ushort stock = rack.State;
+        byte mode = aim.Flags;
+        var id = aim.TargetId;
+        var position = aim.Point;
+        var heading = frame.rotation;
+        var pitch = bow.localRotation;
         byte value = (byte)Mathf.RoundToInt(Mathf.Clamp01(tension) * 255f);
-        if (inventory == rack.State && flags == aim.Flags && target == aim.TargetId &&
-            point == aim.Point && yaw == frame.rotation && elevation == bow.localRotation && draw == value) return;
-        inventory = rack.State; flags = aim.Flags; target = aim.TargetId; point = aim.Point;
-        yaw = frame.rotation; elevation = bow.localRotation; draw = value;
-        SetDirtyBit(StateChanged);
+        // Compare with the last published value of each field. In particular,
+        // sub-threshold rotations must accumulate even while the string moves.
+        // A re-enabled weapon may reuse an identity. Clear its previous
+        // carrier and projectile slots on existing observers as well.
+        uint changed = sampled ? 0u : CargoChanged | ShotsChanged;
+        if (!sampled || inventory != stock) { inventory = stock; changed |= RackChanged; }
+        if (!sampled || flags != mode) { flags = mode; changed |= FlagsChanged; }
+        if (!sampled || target != id) { target = id; changed |= TargetChanged; }
+        if (!sampled || point != position) { point = position; changed |= PointChanged; }
+        if (!sampled || yaw != heading) { yaw = heading; changed |= YawChanged; }
+        if (!sampled || elevation != pitch) { elevation = pitch; changed |= ElevationChanged; }
+        if (!sampled || draw != value) { draw = value; changed |= DrawChanged; }
+        sampled = true;
+        if (changed != 0) SetDirtyBit(changed);
     }
 
     // A bolt lives for at most five seconds and consecutive shots are three
@@ -227,24 +259,33 @@ public sealed class BallistaNetwork : NetworkBehaviour
             time = Time.time, start = BallistaFire.StartTip(bow, exit), exit = exit,
             velocity = velocity, rotation = bow.rotation };
         nextUpdate = 0;
-        SetDirtyBit(ShotsChanged | StateChanged);
+        // AimAndFire is followed by Publish in the same LateUpdate.
+        SetDirtyBit(FirstShot << (serial & 1));
     }
 
     public override float GetNetworkSendInterval() { return .05f; }
     public override bool OnSerialize(NetworkWriter w, bool initial)
     {
-        uint bits = initial ? StateChanged | ShotsChanged : syncVarDirtyBits;
+        uint bits = initial ? Initial : syncVarDirtyBits;
         if (!initial) w.WritePackedUInt32(bits);
         if (bits == 0) return false;
-        Bind();
-        if ((bits & StateChanged) != 0) {
-            var bow = fire.cord.transform.parent;
-            w.Write(rack.State); w.Write(aim.Flags); w.Write(aim.TargetId); w.Write(aim.Point);
-            w.Write(bow.parent.rotation); w.Write(bow.localRotation); w.Write(draw);
-            w.Write(carrier); w.Write(cargo);
-        }
+        // Spawning for one observer must never consume changes for the others.
+        // Before the first LateUpdate only, read the live pose and controls.
+        bool live = initial && !sampled;
+        if (live) Bind();
+        if ((bits & RackChanged) != 0) w.Write(live ? rack.State : inventory);
+        if ((bits & FlagsChanged) != 0) w.Write(live ? aim.Flags : flags);
+        if ((bits & TargetChanged) != 0) w.Write(live ? aim.TargetId : target);
+        if ((bits & PointChanged) != 0) w.Write(live ? aim.Point : point);
+        var bow = live ? fire.cord.transform.parent : null;
+        if ((bits & YawChanged) != 0) w.Write(live ? bow.parent.rotation : yaw);
+        if ((bits & ElevationChanged) != 0) w.Write(live ? bow.localRotation : elevation);
+        if ((bits & DrawChanged) != 0) w.Write(draw);
+        if ((bits & CargoChanged) != 0) { w.Write(carrier); w.Write(cargo); }
         if ((bits & ImpactsChanged)!=0)WriteImpacts(w);
-        if ((bits & ShotsChanged) != 0) foreach (var shot in shots) {
+        if ((bits & ShotsChanged) != 0) for (int i=0; i<shots.Length; ++i) {
+            if ((bits & (FirstShot << i)) == 0) continue;
+            var shot = shots[i];
             if (shot == null || !shot.projectile) { w.Write((byte)0); continue; }
             w.Write((byte)shot.kind); w.Write(shot.serial); w.Write(Time.time - shot.time);
             w.Write(shot.start); w.Write(shot.exit); w.Write(shot.velocity); w.Write(shot.rotation);
@@ -254,19 +295,26 @@ public sealed class BallistaNetwork : NetworkBehaviour
 
     public override void OnDeserialize(NetworkReader r, bool initial)
     {
-        uint bits = initial ? StateChanged | ShotsChanged : r.ReadPackedUInt32();
+        uint bits = initial ? Initial : r.ReadPackedUInt32();
         if (bits == 0) return;
         Bind();
-        if ((bits & StateChanged) != 0) {
-            rack.State = r.ReadUInt16();
-            aim.Receive(r.ReadByte(), r.ReadNetworkId(), r.ReadVector3());
-            yaw = r.ReadQuaternion(); elevation = r.ReadQuaternion(); draw = r.ReadByte();
-            var id = r.ReadNetworkId();
-            byte amount = r.ReadByte();
-            carrier = id; cargo = amount; received = true;
+        if ((bits & RackChanged) != 0) rack.State = r.ReadUInt16();
+        if ((bits & AimChanged) != 0) {
+            // The target may not have spawned locally yet. Preserve its wire ID
+            // across a mode-only change instead of resolving it from the scene.
+            if ((bits & FlagsChanged) != 0) flags = r.ReadByte();
+            if ((bits & TargetChanged) != 0) target = r.ReadNetworkId();
+            if ((bits & PointChanged) != 0) point = r.ReadVector3();
+            aim.Receive(flags, target, point);
         }
+        if ((bits & YawChanged) != 0) yaw = r.ReadQuaternion();
+        if ((bits & ElevationChanged) != 0) elevation = r.ReadQuaternion();
+        if ((bits & DrawChanged) != 0) draw = r.ReadByte();
+        if ((bits & PoseChanged) == PoseChanged) received = true;
+        if ((bits & CargoChanged) != 0) { carrier = r.ReadNetworkId(); cargo = r.ReadByte(); }
         if ((bits & ImpactsChanged)!=0)ReadImpacts(r);
         if ((bits & ShotsChanged) != 0) for (int i=0; i<shots.Length; ++i) {
+            if ((bits & (FirstShot << i)) == 0) continue;
             var kind = (BoltKind)r.ReadByte();
             if (kind == BoltKind.Empty) {
                 RemoveShot(i); continue;
@@ -319,7 +367,7 @@ public sealed class BallistaNetwork : NetworkBehaviour
         RemoveShot(0); RemoveShot(1);
         impactSerial=0;
         System.Array.Clear(impacts,0,impacts.Length);
-        received = false; cargo = 0; nextUpdate = 0;
+        received = sampled = false; draw = cargo = 0; nextUpdate = 0;
         carrier = default(NetworkInstanceId);
     }
 }

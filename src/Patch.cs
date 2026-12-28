@@ -21,10 +21,28 @@ public static class CspPatch {
                     };
                     if(name=="Assembly-CSharp-firstpass.dll"){
                         MacePatch.Apply(game,src);
+                        ImpactPatch.Apply(game,src);
                         Gameplay(game,hook);
+                        StoragePatch.Apply(game);
+                        EnemySearchPatch.Apply(game,src);
+                        CongestionPatch.Apply(game);
+                        FogPatch.Apply(game,src);
+                        ObstaclePatch.Apply(game,src);
+                        MemoryPatch.Apply(game);
+                        AnimationMemoryPatch.Apply(game);
+                        PathMemoryPatch.Apply(game);
+                        PathCleanupPatch.Apply(game);
+                        LocatorCleanupPatch.Apply(game);
+                        SceneCleanupPatch.Apply(game);
+                        VisionCleanupPatch.Apply(game);
+                        RenderMemoryPatch.Apply(game,src);
                         HudPatch.Apply(game,src);
                     }
-                    else Network(game,hook);
+                    else {
+                        Network(game,hook);
+                        ObserversPatch.Apply(game);
+                        LocatorCleanupPatch.ApplyNetworking(game);
+                    }
                     game.Write(file);
                 }
             }
@@ -61,7 +79,8 @@ public static class CspPatch {
         var end=init.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
         var il=init.GetILProcessor();
         // Append after the game's last key to keep the original IDs unchanged.
-        foreach(string name in new[]{"CSP_Ballista","CSP_WoodBolt","CSP_IronBolt","CSP_Auto","CSP_AnyBolt"}){
+        foreach(string name in new[]{"CSP_Ballista","CSP_WoodBolt","CSP_IronBolt","CSP_Auto","CSP_AnyBolt",
+            "CSP_Mace","CSP_WarBelt","CSP_WarBoots","CSP_MaceKit","CSP_Maceman","CSP_MacemanSelected"}){
             var field=new FieldDefinition(name,FieldAttributes.Public|FieldAttributes.Static,key);
             keys.Fields.Add(field);
             il.InsertBefore(end,Instruction.Create(OpCodes.Ldstr,"CastleStoryPlus"));
@@ -69,6 +88,15 @@ public static class CspPatch {
             il.InsertBefore(end,Instruction.Create(OpCodes.Newobj,ctor));
             il.InsertBefore(end,Instruction.Create(OpCodes.Stsfld,field));
         }
+        var classes=game.GetType("Brix.Game.AI.Builder").Methods.Single(m=>m.Name==".cctor").Body;
+        var assign=classes.Instructions.Single(i=>i.OpCode==OpCodes.Stsfld && ((FieldReference)i.Operand).Name=="classIcons");
+        var add=classes.Instructions.Single(i=>i.OpCode==OpCodes.Ldsfld && ((FieldReference)i.Operand).Name=="_Knight").Next;
+        int maceman=(int)game.GetType("Brix.Game.AI.Occupation/Job").Fields.Single(f=>f.Name=="Maceman").Constant;
+        il=classes.GetILProcessor();
+        il.InsertBefore(assign,Instruction.Create(OpCodes.Dup));
+        il.InsertBefore(assign,Instruction.Create(OpCodes.Ldc_I4,maceman));
+        il.InsertBefore(assign,Instruction.Create(OpCodes.Ldsfld,keys.Fields.Single(f=>f.Name=="CSP_Maceman")));
+        il.InsertBefore(assign,Instruction.Create(OpCodes.Callvirt,(MethodReference)add.Operand));
         var get=game.GetType(ns+"IconDB").Methods.Single(m=>m.Name=="GetIcon" &&
             m.Parameters.Count==1 && m.Parameters[0].ParameterType.FullName==key.FullName);
         il=get.Body.GetILProcessor();
@@ -152,7 +180,67 @@ public static class CspPatch {
         il.Emit(OpCodes.Ret);
     }
 
+    static void LabelUpdates(ModuleDefinition game,Func<string,MethodReference> hook){
+        var type=game.GetType("Brix.NewUI.OverheadDisplay.OverheadDisplay");
+        var close=type.Methods.Single(m=>m.Name=="CheckCloseEnough").Body;
+        var update=type.Methods.Single(m=>m.Name=="BrixUpdate").Body;
+        var pivot=type.Methods.Single(m=>m.Name=="get_pivot");
+        var state=type.Fields.Single(f=>f.Name=="IsCloseEnough");
+        // Keep the original transition check and ShowOrHide, as well as
+        // BrixUpdate's base call and SortBasedOnCamera gate.
+        var store=close.Instructions.Single(i=>i.OpCode==OpCodes.Stloc_0);
+        var read=update.Instructions.Single(i=>i.Operand==pivot);
+        var setter=update.Instructions.Single(i=>i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).FullName=="System.Void UnityEngine.Canvas::set_sortingOrder(System.Int32)");
+        if(store.Offset!=0x3a || read.Offset!=0x18 || setter.Offset!=0x3d)
+            throw new InvalidDataException("Overhead display version");
+        var il=close.GetILProcessor();
+        while(close.Instructions[0]!=store)il.Remove(close.Instructions[0]);
+        il.InsertBefore(store,Instruction.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(store,Instruction.Create(OpCodes.Call,pivot));
+        il.InsertBefore(store,Instruction.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(store,Instruction.Create(OpCodes.Ldfld,state));
+        il.InsertBefore(store,Instruction.Create(OpCodes.Call,hook("CloseEnough")));
+        il=update.GetILProcessor();
+        while(read.Next!=setter)il.Remove(read.Next);
+        setter.OpCode=OpCodes.Call;
+        setter.Operand=hook("SortLabel");
+    }
+    static void BridgeLifetime(MethodDefinition update,Func<string,MethodReference> hook){
+        var type=update.DeclaringType;
+        var collider=type.Fields.Single(f=>f.Name=="meshCollider" && f.FieldType.FullName=="UnityEngine.MeshCollider");
+        var create=update.Body.Instructions.Single(i=>i.Offset==0x1bb);
+        var parent=type.BaseType.Resolve().Methods.Single(m=>m.Name=="OnDestroy" && !m.HasParameters);
+        if(create.OpCode!=OpCodes.Newobj || ((MethodReference)create.Operand).FullName!="System.Void UnityEngine.Mesh::.ctor()" ||
+           !parent.IsVirtual || parent.IsFinal || !parent.IsFamily || type.Methods.Any(m=>m.Name=="OnDestroy"))
+            throw new InvalidDataException("MagicBridge mesh lifetime");
+        var acquire=hook("BridgeMesh");
+        var mesh=new FieldDefinition("cspBridgeMesh",FieldAttributes.Private | FieldAttributes.NotSerialized,acquire.ReturnType);
+        type.Fields.Add(mesh);
+        // UpdateMesh fills the same buffers as before, then rebinds filter and collider.
+        var il=update.Body.GetILProcessor();
+        create.OpCode=OpCodes.Ldarg_0;
+        create.Operand=null;
+        var next=create.Next;
+        il.InsertBefore(next,il.Create(OpCodes.Ldflda,mesh));
+        il.InsertBefore(next,il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(next,il.Create(OpCodes.Ldfld,collider));
+        il.InsertBefore(next,il.Create(OpCodes.Call,acquire));
+
+        var destroy=new MethodDefinition("OnDestroy",MethodAttributes.Family|MethodAttributes.Virtual|
+            MethodAttributes.HideBySig,type.Module.TypeSystem.Void);
+        type.Methods.Add(destroy);
+        il=destroy.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldflda,mesh);
+        il.Emit(OpCodes.Call,hook("ReleaseBridgeMesh"));
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call,parent);
+        il.Emit(OpCodes.Ret);
+    }
+
     static void Gameplay(ModuleDefinition game,Func<string,MethodReference> hook){
+        LabelUpdates(game,hook);
         Icons(game,hook);
         BallistaInteractions(game,hook);
         Func<string,string,MethodDefinition> method=(t,n)=>game.GetType(t).Methods.Single(x=>x.Name==n);
@@ -277,6 +365,23 @@ public static class CspPatch {
         }
         var json=game.GetType(cat).Fields.Single(f=>f.Name=="control").CustomAttributes
             .Single(a=>a.AttributeType.FullName=="Newtonsoft.Json.JsonPropertyAttribute").Constructor;
+        // The game saves Labor with its worker. No references to UI objects
+        // or to session-specific UNet IDs belong in the map.
+        var labor=game.GetType("Brix.Game.AI.Labor");
+        // Unity must keep the original binary prefab layout. Only Json.NET
+        // should see this field, via its explicit JsonProperty attribute.
+        var membership=new FieldDefinition("CSP_Groups",FieldAttributes.Private,game.TypeSystem.String);
+        membership.CustomAttributes.Add(new CustomAttribute(json));
+        labor.Fields.Add(membership);
+        var reset=method(labor.FullName,"ResetComponent").Body.GetILProcessor();
+        var resetEntry=reset.Body.Instructions[0];
+        reset.InsertBefore(resetEntry,Instruction.Create(OpCodes.Ldarg_0));
+        reset.InsertBefore(resetEntry,Instruction.Create(OpCodes.Ldnull));
+        reset.InsertBefore(resetEntry,Instruction.Create(OpCodes.Stfld,membership));
+        var ready=method("Brix.Game.User","CmdSetLevelReady").Body.GetILProcessor();
+        var readyEntry=ready.Body.Instructions[0];
+        ready.InsertBefore(readyEntry,Instruction.Create(OpCodes.Ldarg_0));
+        ready.InsertBefore(readyEntry,Instruction.Create(OpCodes.Call,hook("GroupSave.Ready")));
         SaveProperty(game.GetType("Brix.Game.Semantique.Recepteur"),json,hook("BoltSupply.SaveDepot"),hook("BoltSupply.RestoreDepot"));
         SaveProperty(game.GetType(cat),json,hook("BallistaRack.Save"),hook("BallistaRack.Restore"));
         foreach(var name in new[]{"Workbench","MachineShop"})
@@ -423,6 +528,8 @@ public static class CspPatch {
         if(replaced!=11) throw new InvalidDataException("Camera");
         Action<MethodDefinition,string> prefix=(fn,name)=>fn.Body.GetILProcessor().InsertBefore(fn.Body.Instructions[0],Instruction.Create(OpCodes.Call,hook(name)));
         prefix(method("Brix.Input.CameraScript","Update"),"UnitBars.Tick");
+        prefix(method("Brix.Input.InputModeController","Update"),"BricktronGroups.Tick");
+        prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"GroupSave.Listen");
         prefix(method("Brix.Legacy.Vidangeur","Update"),"UnitBars.Tick");
         prefix(method("GA_Queue","SubmitError"),"Failed");
         var loop=method("GA_Queue/<SubmitQueue>c__Iterator0","MoveNext");
@@ -442,6 +549,7 @@ public static class CspPatch {
         buffer(bridge,0x5f,"UnityEngine.Vector3","Vertices");
         buffer(bridge,0x68,"System.Int32","Indices");
         buffer(bridge,0x1d7,"UnityEngine.Vector3","Normals");
+        BridgeLifetime(bridge,hook);
         var ray=method("Brix.NewUI.Tooltips.TooltipPositioner","RayCastPoint");
         if(ray.IsStatic || ray.Parameters.Count!=3 || ray.Body.ExceptionHandlers.Count!=0)
             throw new InvalidDataException("Ray");

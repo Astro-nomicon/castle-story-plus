@@ -25,6 +25,7 @@ public static class PlusSettings {
     }
 
     static GameObject root, panel, open;
+    internal static bool IsOpen {get{return panel && panel.activeInHierarchy;}}
     static Button barsButton,fullButton,networkButton;
     static GameObject hudPage;
     static Button hudButton,positionButton;

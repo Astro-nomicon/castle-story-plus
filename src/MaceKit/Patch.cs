@@ -35,15 +35,30 @@ internal static class MacePatch {
    var json=tool.Fields.Single(f=>f.Name=="Magical").CustomAttributes.Single(x=>x.AttributeType.Name=="JsonPropertyAttribute");
    marker.CustomAttributes.Add(new CustomAttribute(json.Constructor,json.GetBlob()));
    tool.Properties.Add(marker);
-   var fighters=a.GetType("Brix.Game.AI.Project").Methods.Single(x=>x.Name=="lua_GetFightersInfo");
-   var loops=fighters.Body.Instructions.Where(i=>i.Operand is MethodReference && ((MethodReference)i.Operand).Name=="get_CurrentJob").ToArray();
-   if(loops.Length!=2)throw new InvalidDataException("Unexpected fighter list");
-   for(int j=0;j<2;j++){
-    var loadUnit=loops[j].Previous.Previous;
-    var unit=loadUnit.Operand as VariableDefinition;
-    if(unit==null || unit.VariableType.Name!="Labor")throw new InvalidDataException("Expected Labor");
-    Before(fighters,loadUnit,I.Create(O.Ldloc_0),I.Create(O.Ldloc,unit),I.Create(O.Ldc_I4,j),call("CountFighter"));
+   var occupation=a.GetType("Brix.Game.AI.Occupation");
+   var job=a.GetType("Brix.Game.AI.Occupation/Job");
+   int maceman=(int)r.GetType("MaceKit").Fields.Single(f=>f.Name=="MacemanId").Constant;
+   var knight=job.Fields.Single(f=>f.Name=="Knight");
+   if(job.Fields.Where(f=>f.HasConstant).Max(f=>(int)f.Constant)+1!=maceman)
+    throw new InvalidDataException("Unexpected Occupation.Job layout");
+   job.Fields.Add(new FieldDefinition("Maceman",knight.Attributes,job){Constant=maceman});
+   End(occupation.Methods.Single(m=>m.Name=="GetJobFromToolbag"),I.Create(O.Ldarg_0),call("ResolveJob"));
+
+   // Retain the original movement tuning and common audio events. ImpactPatch
+   // handles the distinct strike sounds. Neither switch changes the unit's job.
+   var builder=a.GetType("Brix.Game.AI.Builder");
+   foreach(var fn in new[]{builder.Methods.Single(m=>m.Name=="get_Audio"),
+      a.GetType("Brix.Game.AI.Profession").Methods.Single(m=>m.Name=="get_JobSpeedBonus")}){
+    var table=fn.Body.Instructions.Single(i=>i.OpCode==O.Switch);
+    var cases=(I[])table.Operand;
+    if(cases.Length!=maceman)throw new InvalidDataException(fn.FullName);
+    table.Operand=cases.Concat(new[]{cases[(int)knight.Constant]}).ToArray();
    }
+   var run=builder.Methods.Single(m=>m.Name=="CanRunWhileDefensive");
+   var runCheck=run.Body.Instructions.Last(i=>i.Operand is MethodReference && ((MethodReference)i.Operand).Name=="get_CurrentJob");
+   var normal=I.Create(O.Nop);
+   Before(run,runCheck.Next,I.Create(O.Dup),I.Create(O.Ldc_I4,maceman),I.Create(O.Bne_Un,normal),
+     I.Create(O.Pop),I.Create(O.Ldc_I4_0),I.Create(O.Ret),normal);
    var e=type("LuaRecipe");var example=e.Fields.Single(x=>x.Name=="KnightKit");
    if(e.Fields.Where(x=>x.HasConstant).Max(x=>Convert.ToInt32(x.Constant))!=36)throw new InvalidDataException("LuaRecipe version");
    int val=PlusRecipes.Mace;
@@ -58,14 +73,6 @@ internal static class MacePatch {
    var reads=load.Body.Instructions.Where(x=>x.OpCode==O.Call && ((MethodReference)x.Operand).Name=="ReadAllText").ToArray();
    if(reads.Length!=2)throw new InvalidDataException("Lua loader version");
    foreach(var i in reads)load.Body.GetILProcessor().InsertAfter(i,call("Menu"));
-   foreach(var name in new[]{"Get64","Get32"}){
-    var icon=method("IconKey",name);var start=icon.Body.Instructions.First();
-    string[] keys={"KokiriSword","KokiriShield","KorikiHelmet","KokiriKit","GrenadierKit","SlingerKit"};
-    for(int k=0;k<keys.Length;k++){
-     var next=I.Create(O.Nop);
-     Before(icon,start,I.Create(O.Ldarg_0),I.Create(O.Ldsfld,type("IconKeys").Fields.Single(f=>f.Name==keys[k])),I.Create(O.Bne_Un,next),I.Create(O.Ldc_I4,k),call("Icon"),I.Create(O.Ret),next);
-    }
-   }
    Func<string,I> field=n=>I.Create(O.Ldfld,type("RecipeDisplay").Fields.Single(f=>f.Name==n));
    End(method("RecipeDisplay","ShowRecipe"),I.Create(O.Ldarg_0),I.Create(O.Ldarg_1),I.Create(O.Ldarg_0),field("Sword"),I.Create(O.Ldarg_0),field("Shield"),I.Create(O.Ldarg_0),field("Helmet"),call("Preview"));
    var developer=method("Toolbag","lua_EquipTool");
@@ -106,7 +113,18 @@ internal static class MacePatch {
    End(method("MeleeWeapon","CreateAttack"),I.Create(O.Dup),call("TuneInPlace"));
    foreach(var change in type("ToolRack").Methods.Where(x=>x.Name.StartsWith("<Start>m__")))
     End(change,I.Create(O.Ldarg_1),call("RackChanged"));
-   End(method("RecepteurTracksDisplay","Update"),I.Create(O.Ldarg_0),call("RackChanged"));
+   // DisplayTrack runs every frame. Invalidate the rack only when a slot actually changes.
+   var track=a.GetType("RecepteurTracksDisplay/DisplayTrack").Methods.Single(m=>m.Name=="UpdateDisplay");
+   var active=track.Body.Instructions.Single(i=>i.OpCode==O.Callvirt && i.Operand is MethodReference &&
+    ((MethodReference)i.Operand).FullName=="System.Void UnityEngine.GameObject::SetActive(System.Boolean)");
+   Before(track,active,I.Create(O.Ldarg_1));
+   track.Body.GetILProcessor().Replace(active,call("SlotActive"));
+   // These two visibility paths re-enable the vanilla meshes after equipping or leaving fog.
+   foreach(var vision in new[]{method("GripSocket","<AdjustFactionVision>m__0"),method("LocalFactionVision","UpdateHostVisibility")}){
+    var enable=vision.Body.Instructions.Single(i=>i.OpCode==O.Callvirt && i.Operand is MethodReference &&
+     ((MethodReference)i.Operand).FullName=="System.Void UnityEngine.Renderer::set_enabled(System.Boolean)");
+    vision.Body.GetILProcessor().Replace(enable,call("SetGearVisibility"));
+   }
    End(method("RecepteurDisplay","UpdateElements"),I.Create(O.Ldarg_0),call("RackChanged"));
    var counts=method("RecepteurOverheadDisplayDriver","OnInventoryChanged");
    var set=counts.Body.Instructions.Single(i=>i.Operand is MethodReference && ((MethodReference)i.Operand).Name=="SetOrAddResource");
@@ -128,6 +146,32 @@ internal static class MacePatch {
    End(method("Toolbag","OnEquipTool"),I.Create(O.Ldarg_0),I.Create(O.Ldarg_1),call("Put"));
    End(method("Toolbag","OnUnequipTool"),I.Create(O.Ldarg_1),call("Take"));
    End(method("ToolRack","GetKit"),I.Create(O.Ldarg_0),I.Create(O.Ldarg_1),I.Create(O.Ldind_Ref),call("Match"));
+   End(method("ToolRack","HasFullKit"),I.Create(O.Ldarg_0),call("FullKit"));
+   // Only the sword branch of InstinctIcon represents an attacking knight.
+   // Let the game choose its normal hold-position and other status icons.
+   var instinct=a.GetType("Brix.Game.AI.Profession").Methods.Single(m=>m.Name=="InstinctIcon");
+   var sword=instinct.Body.Instructions.Single(i=>i.OpCode==O.Ldsfld && ((FieldReference)i.Operand).Name=="_Sword");
+   Before(instinct,sword.Next,I.Create(O.Ldarg_0),call("MeleeIcon"));
+   // Cover storage search, manual transfer, unequipping and the final handoff.
+   // The engine initializes _rack on the receiver, so other inventories skip the hook.
+   var receiver=type("Recepteur");
+   var rackField=receiver.Fields.Single(f=>f.Name=="_rack");
+   foreach(string arg in new[]{"GameObject","IDescriptor","GameComponent","AddObject"}){
+    bool addObject=arg=="AddObject";
+    var check=receiver.Methods.Single(m=>addObject ? m.Name=="AddObject" && m.Parameters.Count==2 :
+        m.Name=="HasRoomFor" && m.Parameters.Count==1 && m.Parameters[0].ParameterType.Name==arg);
+    // Preserve the early success when an object is already in this inventory.
+    var entry=arg=="GameObject" ? check.Body.Instructions.Single(x=>x.OpCode==O.Ldfld && ((FieldReference)x.Operand).Name=="_currentCapacity").Previous : check.Body.Instructions.First();
+    var gate=I.Create(O.Ldarg_0);
+    foreach(var i in check.Body.Instructions.Where(i=>i.Operand==entry))i.Operand=gate;
+    Before(check,entry,gate,I.Create(O.Ldfld,rackField),I.Create(O.Brfalse,entry),
+      I.Create(O.Ldarg_0),I.Create(O.Ldarg_1),call("AcceptGear"),I.Create(O.Brtrue,entry));
+    if(!addObject)Before(check,entry,I.Create(O.Ldc_I4_0));
+    Before(check,entry,I.Create(O.Ret));
+   }
+   var cleanup=method("StorableGoal","CanTakeAndStore");
+   var peek=cleanup.Body.Instructions.Single(i=>i.Operand is MethodReference && ((MethodReference)i.Operand).Name=="Peek");
+   Before(cleanup,peek.Next,I.Create(O.Ldarg_0),call("CleanupItem"));
    foreach(var asm in a.AssemblyReferences.Where(x=>x.FullName==a.Assembly.Name.FullName).ToArray()){
     foreach(var op in a.GetTypes().SelectMany(t=>t.Methods).Where(x=>x.HasBody).SelectMany(x=>x.Body.Instructions)){
      var target=op.Operand as MethodReference;

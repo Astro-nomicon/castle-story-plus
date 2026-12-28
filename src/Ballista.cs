@@ -97,10 +97,31 @@ public static class Ballista
         factory.ResetTemplateCache();
     }
 
+    // Presets can override config.lua before the mode initializes its rules.
+    internal static string ModeLimit(string code, string path)
+    {
+        int start=path.LastIndexOf("Gamemodes/",StringComparison.OrdinalIgnoreCase);
+        if(start<0 || (start>0 && path[start-1]!='/'))return code;
+        string file=path.Substring(start+10).ToLowerInvariant();
+        int split=file.IndexOf('/');
+        if(split<0)return code;
+        string mode=file.Substring(0,split);
+        if(mode!="conquest" && mode!="invasion" && mode!="grabthegems")return code;
+        file=file.Substring(split+1);
+        if(file=="config.lua")
+            return System.Text.RegularExpressions.Regex.Replace(code,@"(?m)^([ \t]*bricktronCap\s*=\s*)\d+", "${1}100");
+        if(file==(mode=="grabthegems"?"data/data_clientside.lua":"clientside.lua"))
+            return code.Replace("Rules.bricktronCap = sv_Settings.bricktronCap",
+                "sv_Settings.bricktronCap = 100\nRules.bricktronCap = 100");
+        return code;
+    }
+
     public static string Menu(string code, string path)
     {
-        code = BoltSupply.Menu(code, path.Replace('\\','/'));
-        if (!ready || !path.Replace('\\','/').EndsWith("/LUI/Meta/Meta_Structure.lua", StringComparison.OrdinalIgnoreCase))
+        path=path.Replace('\\','/');
+        if(path.IndexOf("Gamemodes/",StringComparison.OrdinalIgnoreCase)>=0)return ModeLimit(code,path);
+        code = BoltSupply.Menu(code, path);
+        if (!ready || !path.EndsWith("/LUI/Meta/Meta_Structure.lua", StringComparison.OrdinalIgnoreCase))
             return code;
         int pos = code.IndexOf("AssetKey.New(\"Blueprints\", \"Catapult\")", StringComparison.Ordinal);
         int end = pos < 0 ? -1 : code.IndexOf('\n', pos);

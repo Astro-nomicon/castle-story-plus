@@ -160,9 +160,13 @@ public sealed class BallistaUI : MonoBehaviour
         if (!ui.model) {
             ui.model=new GameObject("Bolt display",typeof(MeshFilter),typeof(MeshRenderer));
             ui.model.layer=mount.layer;
-            ui.model.GetComponent<MeshRenderer>().sharedMaterial=rack.slots[6].GetComponent<MeshRenderer>().sharedMaterial;
         }
         var anchor=mount.GetComponentInChildren<Renderer>();
+        if(!anchor || !anchor.sharedMaterial)return;
+        var preview=ui.model.GetComponent<MeshRenderer>();
+        preview.sharedMaterial=anchor.sharedMaterial;
+        preview.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.Off;
+        ui.model.layer=anchor.gameObject.layer;
         var center=anchor ? anchor.bounds.center : mount.transform.position;
         if(anchor)center.y=anchor.bounds.min.y;
         mount.SetActive(false);
@@ -171,7 +175,7 @@ public sealed class BallistaUI : MonoBehaviour
         var root=station ? station.transform : mount.transform.parent;
         t.SetParent(root,false);
         if(station)station.bench=root.InverseTransformPoint(center);
-        BoltSupply.OnBench(t,mesh,root.InverseTransformPoint(center));
+        BoltSupply.OnBench(t,mesh,root.InverseTransformPoint(center),recipe==BoltSupply.iron?BoltKind.Iron:BoltKind.Wood);
         ui.model.GetComponent<MeshFilter>().sharedMesh=mesh;
         ui.model.SetActive(true);
     }

@@ -8,10 +8,10 @@ $csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 node src\BakeBallista.js
 if($LASTEXITCODE){throw "Ballista mesh bake failed"}
 Copy-Item $Cecil mod\Mono.Cecil.dll -Force
-$refs='mscorlib','System','System.Core','UnityEngine','UnityEngine.UI','Assembly-CSharp-firstpass','Brix.Core','brix-common','UnityEngine.Networking'|ForEach-Object {"/r:$m\$_.dll"}
-& $csc /nologo /codepage:65001 /target:library /optimize+ /nostdlib /noconfig /out:mod\CastleStoryPlus.dll $refs src\UnitBars.cs src\StoryProbe.cs src\PlusSettings.cs src\Ballista.cs src\BallistaModel.cs src\BallistaRack.cs src\BallistaFire.cs src\BallistaAim.cs src\BoltSupply.cs src\BallistaNetwork.cs src\BallistaIcons.cs src\BallistaUI.cs src\BallistaCrew.cs src\BoltEffects.cs /resource:build\Ballista.icons,Ballista.icons /resource:build\Ballista.mesh,Ballista.mesh
+$refs='MoonSharp.Interpreter','mscorlib','System','System.Core','UnityEngine','UnityEngine.UI','Assembly-CSharp-firstpass','Brix.Core','brix-common','UnityEngine.Networking'|ForEach-Object {"/r:$m\$_.dll"}
+& $csc /nologo /codepage:65001 /target:library /optimize+ /nostdlib /noconfig /out:mod\CastleStoryPlus.dll $refs src\UnitBars.cs src\StoryProbe.cs src\PlusSettings.cs src\Ballista.cs src\BallistaModel.cs src\BallistaRack.cs src\BallistaFire.cs src\BallistaAim.cs src\BoltSupply.cs src\BallistaNetwork.cs src\BallistaIcons.cs src\BallistaUI.cs src\BallistaCrew.cs src\BoltEffects.cs src\PlusRecipes.cs src\MaceKit\Runtime.cs src\ResourceHUD\ResourceHUD.cs /resource:ArtSource\MaceKit\models.bin,models /resource:ArtSource\MaceKit\Icon.png,icon /resource:ArtSource\MaceKit\MaceIcon.png,mace /resource:ArtSource\MaceKit\BeltIcon.png,belt /resource:ArtSource\MaceKit\BootsIcon.png,boots /resource:build\Ballista.icons,Ballista.icons /resource:build\Ballista.mesh,Ballista.mesh
 if($LASTEXITCODE){throw 'Runtime compile failed'}
-& $csc /nologo /codepage:65001 /target:library /optimize+ /r:mod\Mono.Cecil.dll /out:mod\Patch.dll src\Patch.cs
+& $csc /nologo /codepage:65001 /target:library /optimize+ /r:mod\Mono.Cecil.dll /out:mod\Patch.dll src\Patch.cs src\PlusRecipes.cs src\MaceKit\Patch.cs src\ResourceHUD\Patch.cs
 if($LASTEXITCODE){throw 'Patch compile failed'}
 
 } finally { Pop-Location }

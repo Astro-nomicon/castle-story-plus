@@ -130,6 +130,7 @@ public static class BallistaCrew
     public static Sprite WorkerIcon(Labor worker)
     {
         return worker && BallistaRack.Present(worker.Operable as Component) ?
-            IconKey.FromString("CSP_Ballista").Get64() : null;
+            IconKey.FromString("CSP_Ballista").Get64() :
+            worker && MaceKit.HasMace(worker.gameObject) ? MaceKit.Icon(0) : null;
     }
 }

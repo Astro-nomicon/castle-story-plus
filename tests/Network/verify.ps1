@@ -19,14 +19,21 @@ $wire=(Section $s '    const uint StateChanged' '    internal void Strike')+(Sec
 $wire=$wire.Replace('override ','').Replace('Time.time','12f').Replace('ClientScene.FindLocalObject(hit.unit)','(object)null').Replace('BallistaBolt projectile','bool projectile').Replace('GameObject visual','bool visual')
 $load=Section (Get-Content "$repo\src\BoltSupply.cs" -Raw) '    public override bool OnSerialize' '    void Changed'
 $load=$load.Replace('override ','')
+$supply=Get-Content "$repo\src\BoltSupply.cs" -Raw
+$shelf=(Section $supply '    int OnShelf' '    public bool depot').Trim()
+$kit=Get-Content "$repo\src\MaceKit\Runtime.cs" -Raw
+$gear=(Section $kit ' const uint GearDirty' ' [ThreadStatic]')+(Section $kit ' public static bool WriteGear' '  if(UnityEngine.Networking.NetworkServer.active && tool.isServer)')
+$gear=$gear.Replace('Tool tool','int tool').Replace('SaveKind(tool)','tool')
 $state=Section (Get-Content "$repo\src\BallistaRack.cs" -Raw) '    readonly BoltKind[] reserve' '    public void CyclePreference'
 @"
 using System;
+using System.IO;
 using UnityEngine;
 using UnityEngine.Networking;
 enum BoltKind {Empty,Wood,Iron}
 enum BoltHit {Pierce,Unit,Surface}
 class Depot {
+ public $shelf
  public uint syncVarDirtyBits;public int count;public BoltKind kind,filter;public bool manual,picked;public NetworkInstanceId hauler;
  void Show(){}
  $load
@@ -51,7 +58,34 @@ class State {
  void PlayImpact(ImpactEvent e,object o){Check(e.number==++seen && e.point.x==e.number && e.rotation.w==.75f && (e.type!=BoltHit.Unit||e.unit.Value==805));}
  static void Check(bool ok){if(!ok)throw new Exception("Network round trip failed");}
  $wire
+ $gear
+  Check((encoded&3)==tool);
+ }
+ static void GearAndStock(){
+  int runs=0;
+  foreach(bool initial in new[]{true,false})
+  for(uint bits=0;bits<8;bits++)
+  for(int marker=0;marker<4;marker++)
+  for(int carry=0;carry<3;carry++){
+   var w=new NetworkWriter();
+   bool sent=WriteGear(false,marker,w,initial,bits);
+   Check(sent==(initial||(bits&4)!=0));
+   var source=new Depot{count=4,kind=BoltKind.Iron,picked=carry>0,manual=carry==2,syncVarDirtyBits=1};
+   source.OnSerialize(w,initial);
+   var r=new NetworkReader(w.ToArray());
+   ReadGear(marker,r,initial,bits);
+   var copy=new Depot();
+   copy.OnDeserialize(r,initial);
+   Check(copy.OnShelf==(carry==0?4:3)&&copy.kind==source.kind&&copy.manual==source.manual);
+   Check(r.Position==w.ToArray().Length);
+   runs++;
+  }
+  try{ReadGear(0,new NetworkReader(new byte[]{0}),true,0);Check(false);}
+  catch(InvalidDataException){}
+  Console.WriteLine("PASS "+runs+" gear/stock boundaries, HUD pickup counts and invalid marker rejection");
+ }
  static void Main(){
+  GearAndStock();
   var a=new State();a.parent=a.cord=a.transform=a.fire=a;
   a.rotation=new Quaternion(1,0,0,0);a.localRotation=new Quaternion(0,0,1,0);
   a.draw=235;a.cargo=6;a.carrier=new NetworkInstanceId(40000);

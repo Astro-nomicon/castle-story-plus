@@ -14,9 +14,23 @@ using LuaRecipe = Brix.Lua.LuaCrafting.LuaRecipe;
 
 public sealed class BoltSupply : NetworkBehaviour
 {
-    const LuaRecipe Wood = (LuaRecipe)37, IronBolts = (LuaRecipe)38;
+    const LuaRecipe Wood = (LuaRecipe)PlusRecipes.WoodBolts, IronBolts = (LuaRecipe)PlusRecipes.IronBolts;
     internal static RecipeInfo wood, iron;
     static readonly List<BoltSupply> sources = new List<BoltSupply>();
+    internal static void StoredBolts(Brix.Game.Faction faction,out int wooden,out int ironCount)
+    {
+        wooden=ironCount=0;
+        foreach(var s in sources){
+            if(!s || !s.depot || !s.isActiveAndEnabled || s.count<=0)continue;
+            var store=s.stock;
+            if(!store || !store.affiliation || store.affiliation.faction!=faction)continue;
+            // Transfers debit the source at delivery. Hide the carried bolt at pickup.
+            int amount=s.OnShelf;
+            if(s.kind==BoltKind.Wood)wooden+=amount;
+            else if(s.kind==BoltKind.Iron)ironCount+=amount;
+        }
+    }
+    int OnShelf {get{return Math.Max(0,count-(picked?1:0));}}
     public bool depot;
     BoltKind filter;
     GameObject display;
@@ -330,8 +344,8 @@ public sealed class BoltSupply : NetworkBehaviour
         return Brix.External.Factories.Factory.Peek(key).GetComponent<BallistaRack>();
     }
     internal Vector3? bench;
-    internal static void OnBench(Transform bolt,Mesh mesh,Vector3 surface){
-        bolt.localRotation=Quaternion.AngleAxis(90f,Vector3.up)*Quaternion.AngleAxis(-2.3f,Vector3.forward);
+    internal static void OnBench(Transform bolt,Mesh mesh,Vector3 surface,BoltKind type){
+        bolt.localRotation=Quaternion.AngleAxis(type==BoltKind.Iron?180f:90f,Vector3.up)*Quaternion.AngleAxis(-2.3f,Vector3.forward);
         bolt.localScale=Vector3.one*.48f;
         float bottom=float.PositiveInfinity;
         foreach(var v in mesh.vertices)bottom=Mathf.Min(bottom,(bolt.localRotation*(v-mesh.bounds.center)).y);
@@ -356,14 +370,14 @@ public sealed class BoltSupply : NetworkBehaviour
     }
     void Show(){
         if(display)Destroy(display);
-        int n=count-(picked?1:0);
+        int n=OnShelf;
         if(n<=0)return;
         display=Bundle(transform,Template(),kind,Math.Min(n,depot?Capacity:1));
         if(!depot){
             var item=display.transform.GetChild(0);
             var flat=Template().variants[(int)kind-1];
             item.GetComponent<MeshFilter>().sharedMesh=flat;
-            OnBench(item,flat,bench??Vector3.up*.89f);
+            OnBench(item,flat,bench??Vector3.up*.89f,kind);
             return;
         }
         var pallet=PalletDeck();

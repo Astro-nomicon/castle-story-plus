@@ -19,7 +19,11 @@ public static class CspPatch {
                         var type=src.GetType(parts.Length==1?"StoryProbe":parts[0]);
                         return game.ImportReference(type.Methods.Single(x=>x.Name==parts.Last()));
                     };
-                    if(name=="Assembly-CSharp-firstpass.dll")Gameplay(game,hook);
+                    if(name=="Assembly-CSharp-firstpass.dll"){
+                        MacePatch.Apply(game,src);
+                        Gameplay(game,hook);
+                        HudPatch.Apply(game,src);
+                    }
                     else Network(game,hook);
                     game.Write(file);
                 }
@@ -278,7 +282,7 @@ public static class CspPatch {
         foreach(var name in new[]{"Workbench","MachineShop"})
             SaveProperty(game.GetType("Brix.Game.Components."+name),json,hook("BoltSupply.Save"),hook("BoltSupply.Restore"));
         var recipes=game.GetType("Brix.Lua.LuaCrafting/LuaRecipe");
-        int next=37;
+        int next=PlusRecipes.WoodBolts;
         foreach(var key in new[]{"WoodBolts","IronBolts"}){
             if(recipes.Fields.Any(f=>f.HasConstant && (int)f.Constant==next))
                 throw new InvalidDataException("LuaRecipe id collision");

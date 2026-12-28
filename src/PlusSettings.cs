@@ -26,6 +26,44 @@ public static class PlusSettings {
 
     static GameObject root, panel, open;
     static Button barsButton,fullButton,networkButton;
+    static GameObject hudPage;
+    static Button hudButton,positionButton;
+    static readonly Button[] resources=new Button[ResourceHUD.names.Length];
+    static readonly string[] english={"Logs","Planks","Stone","Bricks","Iron ore","Iron ingots","Fabric","Rope","Plants","Glass","Gears","Orange crystals","Sentinel ward","Healing ward","Capture ward","Pylon ward","Wooden bolts","Iron bolts"};
+    static void RefreshHud(){
+        Row(hudButton,L("Resource panel","Панель ресурсов"),ResourceHUD.visible);
+        positionButton.GetComponentInChildren<Text>(true).text=L("Row ","Ряд ")+(ResourceHUD.row+1)+" / 4";
+        for(int i=0;i<resources.Length;i++){
+            int bit=1<<i;
+            resources[i].interactable=ResourceHUD.mask!=bit;
+            Row(resources[i],L(english[i],ResourceHUD.names[i]),(ResourceHUD.mask&bit)!=0);
+        }
+    }
+    static void SaveHud(){ResourceHUD.SaveSettings();RefreshHud();}
+    static void BuildHud(){
+        ResourceHUD.LoadSettings();
+        hudButton=Action(Rect(panel.transform,"HUD", -102,-44,344,48),"",()=>{
+            ResourceHUD.visible=!ResourceHUD.visible;SaveHud();
+        });
+        Action(Rect(panel.transform,"Configure",176,-44,196,48),L("Configure","Настроить"),()=>hudPage.SetActive(true));
+        hudPage=Rect(panel.transform,"Resources",0,0,660,536);
+        hudPage.AddComponent<Image>().color=new Color32(17,26,34,255);
+        Label(Rect(hudPage.transform,"Title",0,229,610,44),L("Resource panel","Панель ресурсов"),26).color=new Color32(255,208,64,255);
+        for(int i=0;i<resources.Length;i++){
+            int bit=1<<i;
+            var button=Action(Rect(hudPage.transform,"Item"+i,i%2==0?-155:155,180-42*(i/2),302,38),"",()=>{
+                if(ResourceHUD.mask!=bit){ResourceHUD.mask^=bit;SaveHud();}
+            });
+            button.GetComponentInChildren<Text>().fontSize=18;
+            resources[i]=button;
+        }
+        positionButton=Action(Rect(hudPage.transform,"Position",-155,-215,302,46),"",()=>{
+            ResourceHUD.row=(ResourceHUD.row+1)%4;SaveHud();
+        });
+        Action(Rect(hudPage.transform,"Back",155,-215,302,46),L("Back","Назад"),()=>hudPage.SetActive(false));
+        RefreshHud();
+        hudPage.SetActive(false);
+    }
     static Font font;
     static int frame=-1;
     static bool general;
@@ -83,16 +121,17 @@ public static class PlusSettings {
         var pos=(RectTransform)open.transform;pos.anchorMin=pos.anchorMax=pos.pivot=new Vector2(1,0);
         pos.anchoredPosition=new Vector2(-24,82);
         Action(open,"Castle Story Plus   [F10]",TogglePanel);
-        panel=Rect(root.transform,"Settings",0,0,600,402);
+        panel=Rect(root.transform,"Settings",0,0,600,458);
         panel.AddComponent<Image>().color=new Color32(17,26,34,252);
-        Label(Rect(panel.transform,"Title",0,159,560,46),"Castle Story Plus",27).color=new Color32(255,208,64,255);
-        barsButton=Action(Rect(panel.transform,"Bars",0,96,548,48),"",ToggleBars);
-        fullButton=Action(Rect(panel.transform,"Full",0,40,548,48),"",ToggleFull);
-        networkButton=Action(Rect(panel.transform,"Online",0,-16,548,48),"",ToggleOnline);
-        Label(Rect(panel.transform,"Note",0,-84,552,74),
-            L("Enable on the host and all clients before connecting. Applies to the entire match. Changes are saved immediately.",
-              "Включите у хоста и всех клиентов до подключения. Действует весь матч. Настройки сохраняются сразу."),17);
-        Action(Rect(panel.transform,"Done",0,-154,230,46),L("Done","Готово"),TogglePanel);
+        Label(Rect(panel.transform,"Title",0,187,560,46),"Castle Story Plus",27).color=new Color32(255,208,64,255);
+        barsButton=Action(Rect(panel.transform,"Bars",0,124,548,48),"",ToggleBars);
+        fullButton=Action(Rect(panel.transform,"Full",0,68,548,48),"",ToggleFull);
+        networkButton=Action(Rect(panel.transform,"Online",0,12,548,48),"",ToggleOnline);
+        Label(Rect(panel.transform,"Note",0,-112,552,74),
+            L("Enable the timeout on host and clients before connecting. Display settings are local and saved immediately.",
+              "Включите тайм-аут у хоста и клиентов до подключения. Настройки интерфейса сохраняются сразу у каждого игрока."),17);
+        Action(Rect(panel.transform,"Done",0,-182,230,46),L("Done","Готово"),TogglePanel);
+        BuildHud();
         panel.SetActive(false);open.SetActive(general);
         Refresh();
     }
@@ -104,6 +143,6 @@ public static class PlusSettings {
         if(Input.GetKeyDown(KeyCode.F10))TogglePanel();
         else if(panel && panel.activeSelf && Input.GetKeyDown(KeyCode.Escape))TogglePanel();
     }
-    static void TogglePanel(){Build();panel.SetActive(!panel.activeSelf);open.SetActive(general && !panel.activeSelf);Refresh();}
+    static void TogglePanel(){Build();hudPage.SetActive(false);panel.SetActive(!panel.activeSelf);open.SetActive(general && !panel.activeSelf);Refresh();}
 }
 

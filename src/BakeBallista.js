@@ -31,6 +31,24 @@ for (const root of doc.scenes[doc.scene || 0].nodes) {
             group.name === 'BowString' ? 11 : /^Bow(Rail|Frame|Crank|Left|Right)$/.test(group.name) ? 10 : 1;
         const {points,indices} = groups[index];
         const start = points.length, first = indices.length;
+        // Reflect both vanes across the inclined shaft, including the loaded bolt.
+        let axis;
+        if(slot>=0){
+            const shaft=group.children.map(i=>doc.nodes[i]).find(n=>n.name.includes('_Shaft_'));
+            const pos=data(doc.meshes[shaft.mesh].primitives[0].attributes.POSITION,5126,3);
+            const vertices=Array.from({length:pos.length/3},(_,i)=>transform(Array.from(pos.subarray(i*3,i*3+3)),shaft));
+            const ends=[-1,1].map(sign=>{
+                const edge=Math.max(...vertices.map(v=>sign*v[0]));
+                const cap=vertices.filter(v=>edge-sign*v[0]<.05);
+                return [0,1].map(j=>{
+                    const values=cap.map(v=>v[j]);
+                    return (Math.min(...values)+Math.max(...values))/2;
+                });
+            });
+            const [[x,y],[a,b]]=ends;
+            const angle=Math.atan2(b-y,a-x);
+            axis={x,y,nx:-Math.sin(angle),ny:Math.cos(angle)};
+        }
         for (const id of group.children) {
             const node = doc.nodes[id];
             if (node.matrix || node.children || node.scale?.some(v=>v<=0)) throw Error(node.name);
@@ -59,6 +77,15 @@ for (const root of doc.scenes[doc.scene || 0].nodes) {
                 }
                 for (let i=0;i<faces.length;i+=3)
                     indices.push(base+faces[i],base+faces[i+2],base+faces[i+1]);
+                if(axis && node.name.includes('_Vane_')){
+                    const offset=points.length;
+                    const {x,y,nx,ny}=axis;
+                    for(let i=base;i<offset;i++){
+                        const [a,b,z,u,v]=points[i], d=2*((a-x)*nx+(b-y)*ny);
+                        points.push([a-d*nx,b-d*ny,z,u,v]);
+                    }
+                    for(let i=0;i<faces.length;i++)indices.push(offset+faces[i]);
+                }
             }
         }
         // Mirror the Sculta rack in local Z (reverse winding).

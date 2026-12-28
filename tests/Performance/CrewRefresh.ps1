@@ -13,6 +13,28 @@ function Get-CrewRegion([string]$Lua,[string]$Begin,[string]$End) {
     if ($a -lt 0 -or $b -lt $a) {throw $Begin}
     $Lua.Substring($a,$b-$a)
 }
+$taskPath="$Game/Info/Lua/LUI/Menus/Game/Menu_TaskList.lua"
+$tasks=[CrewRefresh]::Menu([IO.File]::ReadAllText($taskPath),$taskPath)
+if (!$tasks.Contains('cspRefreshTasks,') -or [CrewRefresh]::Menu($tasks,$taskPath) -ne $tasks) {throw 'Expected one task title patch'}
+$code=Get-CrewRegion $tasks 'local cspTitleFrames' '_m.ConnectWhen(hk_Update,'
+$check=@'
+local calls,updates,current=0,0,"Crystal"
+local _m={_collapsed={InvokeAll=function() updates=updates+1 end}}
+local Data={Project={idleId=1}}
+local function GetLocalized(key) assert(key=="##task_idle") return current end
+local function _RefreshTitleForProject(id) assert(id==1) calls=calls+1 end
+'@ + "`n" + $code + @'
+for i=1,60 do cspRefreshTasks() end
+assert(calls==1 and updates==60)
+current="General workers"
+for i=1,60 do cspRefreshTasks() end
+assert(calls==2 and updates==120)
+current="Crystal"
+for i=1,60 do cspRefreshTasks() end
+assert(calls==3 and updates==180)
+'@
+[void][MoonSharp.Interpreter.Script]::new().DoString($check,$null,'TaskTitle')
+'PASS idle title changes only on toggles and native updates continue'
 foreach ($code in $source,$patched) {
     $program="local _p, _t = {}, {}" + [Environment]::NewLine
     $program+=Get-CrewRegion $code '_t.HasCrewMember =' '---crew member: get pos'

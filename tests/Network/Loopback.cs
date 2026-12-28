@@ -18,6 +18,50 @@ sealed class Loopback {
     readonly NetworkConnection[] peers=new NetworkConnection[2];
     readonly int[] sent=new int[2], received=new int[2], orders=new int[2];
     readonly NetworkServerSimple server=new NetworkServerSimple();
+#if RTS
+    // Both connections control faction 17. Exercise the installed codec and
+    // the same host rule merge as in a match, including fragmented snapshots.
+    const short Rts=24873;
+    static readonly Type Rules=typeof(RtsNetwork).GetNestedType("Packet",BindingFlags.NonPublic);
+    static readonly MethodInfo Edited=typeof(RtsNetwork).GetMethod("Edited",BindingFlags.NonPublic|BindingFlags.Static);
+    readonly int[] acknowledged=new int[2];
+    int factionRules,edits;
+    static MessageBase RulePacket(byte option,byte value,int count){
+        var packet=(MessageBase)Activator.CreateInstance(Rules,true);
+        Rules.GetField("value",Fields).SetValue(packet,value);
+        Rules.GetField("option",Fields).SetValue(packet,option);
+        Rules.GetField("team",Fields).SetValue(packet,17);
+        Rules.GetField("count",Fields).SetValue(packet,count);
+        var ids=(uint[])Rules.GetField("ids",Fields).GetValue(packet);
+        var states=(ushort[])Rules.GetField("states",Fields).GetValue(packet);
+        for(int i=0;i<count;i++){ids[i]=(uint)(i+42);states[i]=(ushort)(i%2==0?1:259);}
+        return packet;
+    }
+    void ReceiveRule(NetworkMessage msg){
+        var p=Read(msg,Rules);
+        int peer=Array.IndexOf(peers,msg.conn);
+        byte option=(byte)Rules.GetField("option",Fields).GetValue(p);
+        byte value=(byte)Rules.GetField("value",Fields).GetValue(p);
+        Check(peer>=0 && option==peer+1 && value==1,"RTS edit sender");
+        factionRules=(int)Edited.Invoke(null,new object[]{factionRules,option,value});
+        if(++edits!=2)return;
+        Check(factionRules==67,"RTS simultaneous settings");
+        foreach(int n in new[]{1,100,500,0})
+            foreach(var owner in peers)Check(owner.Send(Rts,RulePacket(0,(byte)(n==0?66:67),n)),"RTS snapshot");
+    }
+    void ReceiveRuleState(NetworkMessage msg,int peer){
+        var p=Read(msg,Rules);
+        int n=(new[]{1,100,500,0})[acknowledged[peer]];
+        Check((byte)Rules.GetField("option",Fields).GetValue(p)==0 &&
+              (byte)Rules.GetField("value",Fields).GetValue(p)==(n==0?66:67) &&
+              (int)Rules.GetField("team",Fields).GetValue(p)==17 &&
+              (int)Rules.GetField("count",Fields).GetValue(p)==n,"shared rules or count");
+        var ids=(uint[])Rules.GetField("ids",Fields).GetValue(p);
+        var states=(ushort[])Rules.GetField("states",Fields).GetValue(p);
+        for(int i=0;i<n;i++)Check(ids[i]==i+42 && states[i]==(i%2==0?1:259),"shared worker status");
+        acknowledged[peer]++;
+    }
+#endif
 
     static void Check(bool test,string label) {
         if(!test)throw new Exception("UNet loopback: "+label);
@@ -104,6 +148,9 @@ sealed class Loopback {
         server.RegisterHandler(MsgType.Disconnect,delegate{});
         server.RegisterHandler(Group,ReceiveEdit);
         server.RegisterHandler(Order,ReceiveOrder);
+#if RTS
+        server.RegisterHandler(Rts,ReceiveRule);
+#endif
         Check(server.Listen(Address,port),"listen");
         try {
             Check(server.hostTopology.DefaultConfig.DisconnectTimeout==12000,"server timeout");
@@ -114,6 +161,9 @@ sealed class Loopback {
                 client.RegisterHandler(MsgType.Connect,delegate{});
                 client.RegisterHandler(MsgType.Disconnect,delegate{});
                 client.RegisterHandler(Group,delegate(NetworkMessage msg){ReceiveSnapshot(msg,peer);});
+#if RTS
+                client.RegisterHandler(Rts,delegate(NetworkMessage msg){ReceiveRuleState(msg,peer);});
+#endif
                 client.Connect(Address,port);
                 Check(client.hostTopology.DefaultConfig.DisconnectTimeout==12000,"client timeout");
             }
@@ -134,6 +184,16 @@ sealed class Loopback {
                 }
             }
             Debug.Log("[Groups] 2 UNet clients, 20 edits, 20 private snapshots, 20 ballista orders, 1..500 members, timeout 12000 ms");
+#if RTS
+            for(int peer=0;peer<2;peer++)
+                Check(clients[peer].Send(Rts,RulePacket((byte)(peer+1),1,0)),"send RTS edit");
+            while(acknowledged[0]<4 || acknowledged[1]<4){
+                Check(Time.realtimeSinceStartup<until,"RTS delivery timeout "+acknowledged[0]+"/"+acknowledged[1]);
+                server.Update();
+                yield return null;
+            }
+            Debug.Log("[Groups] RTS 2 clients shared rules, 8 snapshots, 1/100/500/0 workers OK");
+#endif
         } finally {
             foreach(var client in clients)if(client!=null){client.Disconnect();client.Shutdown();}
             server.DisconnectAllConnections();

@@ -3,7 +3,7 @@ using UnityEngine.UI;
 using UnityEngine.Events;
 using UnityEngine.Networking;
 
-public static class PlusSettings {
+public static partial class PlusSettings {
     const string Key="CastleStoryPlus.";
     public static bool Bars=Read("Bars",true);
     public static bool ShowFull=Read("Full",true);
@@ -131,8 +131,10 @@ public static class PlusSettings {
         Label(Rect(panel.transform,"Note",0,-112,552,74),
             L("Enable the timeout on host and clients before connecting. Display settings are local and saved immediately.",
               "Включите тайм-аут у хоста и клиентов до подключения. Настройки интерфейса сохраняются сразу у каждого игрока."),17);
-        Action(Rect(panel.transform,"Done",0,-182,230,46),L("Done","Готово"),TogglePanel);
+        Action(Rect(panel.transform,"Done",148,-182,252,46),L("Done","Готово"),TogglePanel);
+        Action(Rect(panel.transform,"Orders",-129,-182,290,46),L("Faction orders","Управление фракцией"),OpenOrders);
         BuildHud();
+        BuildOrders();
         panel.SetActive(false);open.SetActive(general);
         Refresh();
     }
@@ -141,9 +143,10 @@ public static class PlusSettings {
     public static void Hotkey(){
         if(frame==Time.frameCount)return;
         frame=Time.frameCount;
+        if(ordersPage && ordersPage.activeInHierarchy)RefreshOrders();
         if(Input.GetKeyDown(KeyCode.F10))TogglePanel();
         else if(panel && panel.activeSelf && Input.GetKeyDown(KeyCode.Escape))TogglePanel();
     }
-    static void TogglePanel(){Build();hudPage.SetActive(false);panel.SetActive(!panel.activeSelf);open.SetActive(general && !panel.activeSelf);Refresh();}
+    static void TogglePanel(){Build();hudPage.SetActive(false);ordersPage.SetActive(false);panel.SetActive(!panel.activeSelf);open.SetActive(general && !panel.activeSelf);Refresh();}
 }
 

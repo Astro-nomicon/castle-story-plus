@@ -574,18 +574,19 @@ public sealed class BoltSupply : NetworkBehaviour
     Labor sorting;
     bool misplaced;
     float reviewAt;
-    Node ClearStock(Labor w,GameObject item){
+    Node ClearStock(Labor w,GameObject item,GameObject target){
         bool acquired=false;
         return Node.Sequence
             .Do((Func<bool>)(()=>{
                 if(!this || !w || !item || sorting || !Available(w) || !WrongContents(stock) ||
-                    !stock.Carries(item) || !BallistaCrew.Free(w))return false;
+                    !stock.Carries(item) || !BallistaCrew.Free(w) || !RtsMode.General(w))return false;
                 sorting=w;
                 acquired=true;
                 return true;
             }))
             .Do((Func<StaticNode>)(()=>PickUpNode.GoPickUp(w,item.GetComponent<GameComponent>(),-1)))
-            .Do((Func<StaticNode>)(()=>StoreNode.GoStoreInBestStorage(w)))
+            .Do((Func<Node>)(()=>target ? StoreNode.GoStoreIn(w,target.GetComponent<GameComponent>()) :
+                StoreNode.GoStoreInBestStorage(w)))
             .Finally(()=>{
                 if(acquired && this && sorting==w){
                     sorting=null;
@@ -595,14 +596,15 @@ public sealed class BoltSupply : NetworkBehaviour
     }
     static Node Tidy(Labor w,bool run){
         foreach(var s in cleanup){
-            if(!s || s.sorting || !s.Available(w) || !s.WrongContents(s.stock))continue;
+            if(!s || s.sorting || !s.Available(w) || !s.WrongContents(s.stock) ||
+                !RtsLogistics.Near(w,s.transform.position))continue;
             GameObject item;
             if(!s.stock.FirstObject(out item) || !item || !w.recepteur.HasRoomFor(item))continue;
-            var dest=w.BestRecepteurToStore(item);
+            var dest=RtsLogistics.Storage(w,item,s);
             if(!dest || dest==s.gameObject)continue;
             var receiver=dest.GetComponent<Recepteur>();
             if(!receiver || !receiver.HasRoomFor(item))continue;
-            return run?s.ClearStock(w,item):Node.Empty;
+            return run?s.ClearStock(w,item,RtsMode.Radius(w)>0?dest:null):Node.Empty;
         }
         return null;
     }
@@ -679,6 +681,8 @@ public sealed class BoltSupply : NetworkBehaviour
         // when starting the order: another worker may have claimed a source.
         var stockedSources=Stocked();
         if(stockedSources.Count==0)return Tidy(w,run);
+        int radius=RtsMode.Radius(w);
+        if(radius>0)return LocalRoute(w,run,radius,stockedSources);
         var faction=w.affiliation.faction;
         var pos=w.transform.position;
         float now=Time.time;
@@ -756,6 +760,81 @@ public sealed class BoltSupply : NetworkBehaviour
         }
         return Tidy(w,run);
     }
+
+    // A globally best source can be outside the receiving rack's district.
+    // Select sources per destination while local logistics is enabled. Keep
+    // the original single-pass route for the ordinary, unrestricted mode.
+    static Node LocalRoute(Labor w,bool run,int radius,List<BoltSupply> stockedSources){
+        var faction=w.affiliation.faction;
+        var pos=w.transform.position;
+        float now=Time.time;
+        BallistaRack gun=null;
+        BoltSupply source=null;
+        float best=float.MinValue;
+        var swap=new ExchangePlan();
+        float shortest=float.MaxValue;
+        foreach(var rack in BallistaRack.All){
+            if(!rack || !rack.isActiveAndEnabled || rack.Carrier ||
+                rack.Operations.affiliation.faction!=faction)continue;
+            bool full=rack.FreeSlots==0;
+            if(full && rack.ReturnKind==BoltKind.Empty)continue;
+            var target=rack.transform.position;
+            if(!RtsLogistics.Within(pos,target,radius))continue;
+            var wood=new ExchangePlan{score=float.MinValue};
+            var iron=new ExchangePlan{score=float.MinValue};
+            foreach(var s in stockedSources){
+                if(!s || s.sorting || (full && s.kind!=rack.Preferred) || !s.Available(faction,now))continue;
+                var pickup=s.transform.position;
+                if(!RtsLogistics.Within(pos,pickup,radius) || !RtsLogistics.Within(target,pickup,radius))continue;
+                if(!run && !full)return Node.Empty;
+                if(s.kind==BoltKind.Wood)wood.Source(s,pos);
+                if(s.kind==BoltKind.Iron)iron.Source(s,pos);
+            }
+            if(!wood.supply && !iron.supply)continue;
+            bool useWood=wood.score>=iron.score;
+            if(rack.Preferred==BoltKind.Wood && wood.supply)useWood=true;
+            if(rack.Preferred==BoltKind.Iron && iron.supply)useWood=false;
+            var plan=useWood?wood:iron;
+            if(full){
+                plan.Consider(rack,run);
+                foreach(var d in sources){
+                    if(!d || !d.depot || d.sorting || !d.Available(faction,now) ||
+                        !RtsLogistics.Within(target,d.transform.position,radius))continue;
+                    // A reused depot becomes both source and destination.
+                    if(d.kind==rack.Preferred && !RtsLogistics.Within(pos,d.transform.position,radius))continue;
+                    BoltKind only;
+                    bool accepts=d.TryDestination(out only);
+                    if(plan.ReturnTo(d,accepts,only,run) && !run)return Node.Empty;
+                }
+                float length=plan.Length(pos);
+                if(length<shortest){shortest=length;swap=plan;}
+                continue;
+            }
+            int tier=plan.supply.kind==rack.Preferred?2:rack.Preferred==BoltKind.Empty?1:0;
+            float score=tier*DedicatedBonus-Vector3.Distance(plan.start,target);
+            if(score>best){best=score;source=plan.supply;gun=rack;}
+        }
+        if(gun && source.kind==gun.Preferred)return source.Trip(w,null,gun);
+        if(swap.back)return swap.supply.Trip(w,null,swap.gun,swap.back);
+        if(gun)return source.Trip(w,null,gun);
+
+        var store=new StoragePlan();
+        foreach(var s in stockedSources){
+            if(!s || s.sorting || !s.Available(faction,now) || (s.depot && !s.WrongBolts))continue;
+            var pickup=s.transform.position;
+            if(!RtsLogistics.Within(pos,pickup,radius))continue;
+            foreach(var d in sources){
+                if(!d || d==s || !d.depot || d.sorting || !d.Available(faction,now))continue;
+                var end=d.transform.position;
+                if(!RtsLogistics.Within(pickup,end,radius) || !d.Accepts(s.kind))continue;
+                if(!run)return Node.Empty;
+                float before=store.score;
+                store.Consider(s,pickup,d,end);
+                if(source==null || store.score>before)source=s;
+            }
+        }
+        return store.dest?source.Trip(w,store.dest,null):Tidy(w,run);
+    }
     Node Trip(Labor w,BoltSupply dest,BallistaRack rack,BoltSupply back=null){
         bool exchange=!ReferenceEquals(back,null),returning=false,booked=false;
         var incoming=kind;
@@ -783,7 +862,7 @@ public sealed class BoltSupply : NetworkBehaviour
         };
         var trip=Node.Sequence
             .Do((Func<bool>)(()=>{
-                if(!this || !w || !Available(w) || count<=0)return false;
+                if(!this || !w || !Available(w) || count<=0 || !RtsMode.General(w))return false;
                 if(exchange){
                     if(!rack || rack.Carrier || rack.ReturnKind!=outgoing || outgoing==BoltKind.Empty ||
                        (!depot && !ReadyOnBench) || kind!=incoming || rack.Preferred!=incoming ||

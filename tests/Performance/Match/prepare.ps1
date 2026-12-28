@@ -3,7 +3,7 @@ param(
     [string]$Baseline='release-1.2.0\base',
     [string]$Candidate='plus-test-1.2.7\base',
     [string]$Name='match-stage7',
-    [ValidateSet('1.2.0','1.2.2','1.2.7','1.2.8','1.2.9','1.2.11','1.2.12','1.3.0')][string]$BaselineVersion='1.2.0',
+    [ValidateSet('1.2.0','1.2.2','1.2.7','1.2.8','1.2.9','1.2.11','1.2.12','1.3.0','1.4.0')][string]$BaselineVersion='1.2.0',
     [switch]$BaselineOnly,
     [switch]$Refresh,
     [switch]$Memory,
@@ -13,14 +13,16 @@ param(
     [switch]$Cycles,
     [switch]$Groups,
     [switch]$GroupSave,
-    [switch]$Loopback
+    [switch]$Loopback,
+    [switch]$Rts
 )
 # Create disposable, offline Windows player copies. Neither reference installation
 # nor the Steam installation receives the temporary DLL or the sandbox changes.
 $ErrorActionPreference='Stop'
 $build=(Resolve-Path "$PSScriptRoot\..\..\..\build").Path
 if($Inventory){$Heap=$true}
-if($Loopback){$GroupSave=$true}
+if($Rts -and $Loopback){throw 'Choose either RTS or Loopback'}
+if($Loopback -or $Rts){$GroupSave=$true}
 if($GroupSave){$Groups=$true}
 if(([int][bool]$Memory+[int][bool]$FrameCheck+[int][bool]$Heap+[int][bool]$Cycles+[int][bool]$Groups) -gt 1){throw 'Choose one measurement mode'}
 if($Groups){
@@ -32,6 +34,11 @@ if($Groups){
         $Name='match-group-save'
         $Baseline='plus-test-1.2.12\base'
         $BaselineVersion='1.2.12'
+        if($Rts){
+            $Name='match-rts-release'
+            $Baseline='release-1.4.0\base'
+            $BaselineVersion='1.4.0'
+        }
         if($Loopback){
             $Name='match-loopback'
             $Baseline='release-1.3.0\base'
@@ -91,6 +98,9 @@ local col = i % 10
 '@)
     if(!$server.Contains('local col = i % 10') -or !$server.Contains('for i = 0, 99 do') -or
        !$server.Contains('local spawnPoint = {position=') -or !$server.Contains('ToggleFog(true)')){throw 'Unexpected sandbox scripts'}
+    if($Rts){
+        $server=$server.Replace('for i = 0, 99 do',"fy_HarvestProject:New(faction, Vector3.New(604,144,435))`n          for i = 0, 99 do")
+    }
     if($Cycles){
         # Either map has a known player marker on a plateau. Pick it without relying on marker order.
         $server=$server.Replace('local spawnPoint = {position=Vector3.New(608,144,435)}',@'
@@ -148,6 +158,7 @@ foreach($side in 'A','B'){
     }
     $script=if($GroupSave){'GroupSaveProbe.cs'}elseif($Groups){'GroupProbe.cs'}elseif($Cycles){'CycleProbe.cs'}else{'MatchProbe.cs'}
     if($GroupSave){$refs+="/r:$m\UnityEngine.UI.dll"}
+    if($Rts){$refs+='/define:RTS',"/r:$m\CastleStoryPlus.dll","$PSScriptRoot\..\..\Network\Loopback.cs"}
     if($Loopback){$refs+='/define:LOOPBACK',"/r:$m\CastleStoryPlus.dll","$PSScriptRoot\..\..\Network\Loopback.cs"}
     if($Cycles){$refs+="$PSScriptRoot\BridgeCheck.cs"}
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /optimize+ /nostdlib /noconfig "/out:$m\MatchProbe.dll" $refs "$PSScriptRoot\$script"

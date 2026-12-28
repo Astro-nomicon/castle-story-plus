@@ -31,6 +31,12 @@ public class SceneCleanup {
     class UnitBars {
         class Canvas:Component {}
         static class StoryProbe {public static void ReleaseView(){}}
+        static class RtsNetwork {
+            public static int resets;
+            public static void Reset(){resets++;}
+            public static void Tick(){}
+        }
+        static class GroupLabels {public static void EnsureOrders(){}}
         static class Brix {public static class Engine {public static class Nature {
             public static class BoulderRegistry {public static Component Instance;}
         }}}
@@ -68,6 +74,7 @@ public class SceneCleanup {
                 throw new Exception("Additive unload touched live data");
             Brix.Engine.Nature.BoulderRegistry.Instance.dead=true;
             canvas.dead=true;SceneManager.sceneUnloaded(new Scene());
+            if(RtsNetwork.resets!=2)throw new Exception("Stale RTS state after scene change");
             if(Brix.Engine.Nature.BoulderRegistry.Instance!=null)throw new Exception("Held old terrain");
             Time.frameCount++;Tick();
             if(failed || owned.Count!=1 || owned[0]!=live || canvas!=null || bars.Count!=0 || shown!=0)

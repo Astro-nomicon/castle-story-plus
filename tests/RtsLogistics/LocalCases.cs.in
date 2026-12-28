@@ -1,0 +1,100 @@
+class LocalTests
+{
+    const BoltKind W=BoltKind.Wood,I=BoltKind.Iron,E=BoltKind.Empty;
+    static Labor worker=new Labor();
+    static int checks;
+    public interface IGameComponent {}
+    class Component:WorldObject,IGameComponent {}
+    static class RtsMode { public static int Radius(Labor w){return New.radius;} }
+    static Vector3 anchor;
+    static object evaluating;
+    static bool preflight;
+    static Vector3 WorkSite(Labor w){return anchor;}
+    /*WITHIN*/
+    /*LOOKUP*/
+    /*STAMP*/
+
+    static void Check(bool success, string why) {
+        if(!success)throw new Exception("Local logistics: "+why);
+        checks++;
+    }
+
+    static Node Route(string want,params Source[] sources){
+        New.Setup(sources,worker);
+        var offer=New.Choose(worker,false);
+        var trip=New.Choose(worker,true);
+        Check((offer==null)==(trip==null),"probe differs from execution");
+        Check(trip+""==want,"expected "+want+", got "+trip);
+        return trip;
+    }
+
+    static void Main(){
+        New.within=Within;
+        New.radius=40;
+        var query=new Lookup();
+        var depot=new Component();
+        depot.transform.p=new Vector3(130,12,40);
+        anchor=new Vector3(130,-900,0);
+        long first=Stamp(7,worker,ref query);
+        Check(Candidate(ref query,depot),"radius endpoint and height");
+        Check(Stamp(7,worker,ref query)==first,"same goal keeps cache");
+        anchor.z=-1;
+        long second=Stamp(7,worker,ref query);
+        Check(second>first&&!Candidate(ref query,depot),"different goal in same worker decision");
+        New.radius=50;
+        Check(Stamp(7,worker,ref query)>second&&Candidate(ref query,depot),"radius change");
+        preflight=true;
+        anchor=new Vector3(700);
+        Stamp(7,worker,ref query);
+        Check(Candidate(ref query,depot),"an offset beacon cannot reject a project before selecting a specific goal");
+        evaluating=new object();
+        Stamp(7,worker,ref query);
+        Check(!Candidate(ref query,depot),"concrete site rejects a distant depot even during preflight");
+        evaluating=null;
+        preflight=false;
+        New.radius=10;
+        anchor=new Vector3(118,12,40);
+        Stamp(7,worker,ref query);
+        Check(!Candidate(ref query,depot),"storage 12 units away is outside a 10 unit radius");
+        anchor=new Vector3(125,12,40);
+        Stamp(7,worker,ref query);
+        Check(Candidate(ref query,depot),"storage 5 units from excavation is available despite distant beacon");
+        New.radius=0;
+        anchor.z=-500;
+        Check(Stamp(8,worker,ref query)>second&&Candidate(ref query,depot),"range disabled");
+        New.radius=40;
+        Check(!Within(new Vector3(0),new Vector3(32,0,32),40),"diagonal outside circle");
+
+        // A more attractive but distant source may never hide a local one.
+        BallistaRack.Gun(W,30);
+        Route("gun 1,-1,0,-1",new Source(W,1,-20,true),new Source(W,2,35));
+        Route("",new Source(W,1,80));
+        BallistaRack.All.Clear();
+        BallistaRack.Gun(I,95);
+        Route("",new Source(I,1,15));
+        BallistaRack.All.Clear();
+        Route("depot 0,2,-1,-1",new Source(W,1,10,true),
+            new Source(E,0,90){filter=W},new Source(E,0,45));
+        Route("",new Source(I,1,10,true),new Source(E,0,-31));
+        Route("",new Source(E,0,52){wrong=true,native=true});
+        Route("cleanup 0,-1,-1,-1",new Source(E,0,12){wrong=true,native=true});
+
+        // Distant return depots must not make an exchange feasible.
+        BallistaRack.Gun(I,25,true);
+        Route("",new Source(I,3,14),new Source(E,0,-22){filter=W});
+        var exchange=Route("exchange 0,-1,0,2",new Source(I,1,14,true),
+            new Source(E,0,-22){filter=W},new Source(E,0,33));
+        New.Reserve(exchange,worker);
+        Check(New.Choose(worker,false)==null,"no duplicate after reservation");
+        BallistaRack.All.Clear();
+        BallistaRack.Gun(W,30,true);
+        Route("",new Source(W,2,20),new Source(W,1,65));
+        Route("reuse 0,-1,0,0",new Source(W,1,20));
+        BallistaRack.All.Clear();
+        BallistaRack.Gun(I,3,true);
+        BallistaRack.Gun(I,21);
+        Route("gun 0,-1,1,-1",new Source(I,1,16,true),new Source(E,0,10));
+
+        Console.WriteLine("PASS local logistics ({0} checks)",checks);
+    }
+}

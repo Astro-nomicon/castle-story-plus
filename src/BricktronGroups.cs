@@ -36,6 +36,7 @@ public sealed class BricktronGroups : MonoBehaviour {
     }
 
     void UpdateLabels() {
+        if(!labels) labels=GetComponent<GroupLabels>();
         if(!labels) labels=gameObject.AddComponent<GroupLabels>();
         labels.Set(slots);
     }

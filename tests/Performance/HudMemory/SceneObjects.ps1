@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot\..\..\..").Path
 Add-Type -Path "$repo\build\Mono.Cecil.dll"
 $test=(New-Item -ItemType Directory -Path "$repo\build\scene-objects-$([Guid]::NewGuid())").FullName
-foreach($name in 'UnityEngine','UnityEngine.Networking','UnityEngine.UI','Brix.Core','brix-common','Smooth.Foundations','MoonSharp.Interpreter','log4net'){
+foreach($name in 'UnityEngine','UnityEngine.Networking','UnityEngine.UI','Brix.Core','brix-common','Smooth.Foundations','MoonSharp.Interpreter','log4net','CastleStoryPlus'){
     Copy-Item "$Managed\$name.dll" $test
 }
 $file='Assembly-CSharp-firstpass.dll'

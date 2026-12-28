@@ -3,7 +3,19 @@ namespace /*SIDE*/ {
         /*CODE*/
         void Destroy(GameObject o){}
         void ReleaseManual(){throw new Exception("unexpected manual release");}
-        Node ClearStock(Labor w, GameObject item){return new Node(id);}
+        Node ClearStock(Labor w, GameObject item, GameObject target=null){return new Node(id);}
+        // The performance comparison runs with optional local logistics off.
+        // Tests/RtsLogistics supplies the real distance function for local runs.
+        internal static int radius;
+        internal static Func<Vector3,Vector3,int,bool> within;
+        static class RtsMode {
+            public static int Radius(Labor w){return radius;}
+        }
+        static class RtsLogistics {
+            public static bool Within(Vector3 a,Vector3 b,int r){return within(a,b,r);}
+            public static bool Near(Labor w,Vector3 target){return radius<=0||within(w.transform.position,target,radius);}
+            public static GameObject Storage(Labor w,GameObject item,BoltSupply origin){return w.BestRecepteurToStore(item);}
+        }
         Node Trip(Labor w,BoltSupply dest,BallistaRack rack,BoltSupply back=null){
             return new Node(id,dest==null?-1:dest.id,rack==null?-1:rack.id,back==null?-1:back.id);
         }

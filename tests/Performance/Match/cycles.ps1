@@ -1,12 +1,13 @@
-param([ValidatePattern('^[AB][0-9]+$')][string[]]$Order=@('A1','B1'),[switch]$Bridge,[switch]$Groups,[switch]$GroupSave,[switch]$Loopback)
+param([ValidatePattern('^[AB][0-9]+$')][string[]]$Order=@('A1','B1'),[switch]$Bridge,[switch]$Groups,[switch]$GroupSave,[switch]$Loopback,[switch]$Rts)
 $ErrorActionPreference='Stop'
 $name='match-cycles';$version='1.2.9';$tag='Cycle'
-if($Loopback){$GroupSave=$true}
+if($Loopback -or $Rts){$GroupSave=$true}
 if($Groups -or $GroupSave){
     if(!$PSBoundParameters.ContainsKey('Order')){$Order=@('A1')}
     if($Bridge -or ($Order -match '^B')){throw 'Use side A for the group probe'}
     $name='match-groups';$version='1.2.11';$tag='Groups'
     if($GroupSave){$name='match-group-save';$version='1.2.12'}
+    if($Rts){$name='match-rts-release';$version='1.4.0'}
     if($Loopback){$name='match-loopback';$version='1.3.0'}
 }
 $lab=(Resolve-Path "$PSScriptRoot\..\..\..\build\$name").Path

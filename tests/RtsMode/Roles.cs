@@ -1,0 +1,300 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.Serialization;
+using Brix.Game;
+using Brix.Game.AI;
+using Brix.Game.Components;
+using Brix.Game.Components.CatapultSpace;
+using Brix.Game.Semantique;
+using UnityEngine;
+using Jobs = System.Collections.Generic.List<Brix.Game.AI.IOperable<Brix.Game.AI.Labor>>;
+
+// Use the compiled rules, injected save fields and native AutonomyStatus.
+// Only the scene, available goals, worker inventory and timing are synthetic.
+public static class Roles
+{
+    const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
+    static T Empty<T>() { return (T)FormatterServices.GetUninitializedObject(typeof(T)); }
+    static readonly Faction team = Empty<Faction>();
+    static readonly Labor w = Empty<Labor>();
+    static readonly Labor partner = Empty<Labor>();
+    static readonly IdleProject idle = Empty<IdleProject>();
+    static readonly BuildProject build = Empty<BuildProject>();
+    static readonly RepairProject repair = Empty<RepairProject>();
+    static readonly HarvestProject harvest = Empty<HarvestProject>();
+    static readonly CleanupProject clean = Empty<CleanupProject>();
+    static readonly CatapultOperations gun = Empty<CatapultOperations>();
+    static readonly GameObject marker = Empty<GameObject>();
+    static readonly CraftingStation bench = (CraftingStation)FormatterServices.GetUninitializedObject(
+        typeof(Labor).Assembly.GetType("Brix.Game.Components.Workbench",true));
+    static readonly MethodInfo apply = typeof(RtsMode).GetMethod("Apply", BindingFlags.Static|BindingFlags.NonPublic);
+    static readonly MethodInfo refresh = typeof(Labor).GetMethod("RefreshAvailableProjects",Flags);
+    static readonly FieldInfo post = typeof(Labor).GetField("CSP_Post",Flags);
+    static readonly FieldInfo duty = typeof(Labor).GetField("CSP_Duty",Flags);
+    static readonly FieldInfo orders = typeof(BaseLabor).GetField("InstructionQueue",Flags);
+    static Project project = idle;
+    static Project otherProject;
+    static bool denyOnce;
+    static IOperable<Labor> station;
+    static Component assigned;
+    static AutonomyStatus autonomy = AutonomyStatus.FreeAgent;
+    static int checks, logs, goals=1, queue=1;
+    static bool host=true, alive=true, holding, bolt, pending, editing, uncommitted, isWorker=true;
+    static float clock=10;
+    static bool waitingOutput;
+    static GameObject place = Empty<GameObject>();
+    static GameObject repairPlace = Empty<GameObject>();
+
+    public static bool Active() { return host; }
+    public static Transform TransformOf(Component obj) { return null; }
+    public static Vector3 Position(Transform tr) { return new Vector3(); }
+    public static Brix.Legacy.Beacon Beacon(Project p) { return null; }
+    public static bool Near(Labor subject,Vector3 position) { return false; }
+    public static ProjectDatabase Database(Faction faction) { return null; }
+    public static void Available(ProjectDatabase db,Jobs list,Labor subject) {
+        list.AddRange(new Jobs{build,repair,harvest,clean,bench,gun});
+    }
+    public static void Sort(Jobs list,Func<IOperable<Labor>,Labor,float> score,Labor subject) { }
+    public static bool Worker(Labor subject) { return isWorker; }
+    public static Faction Team(object obj) { return team; }
+    public static Labor[] Units() { return new []{w}; }
+    public static bool Present(object obj) { return obj!=null; }
+    public static bool Same(object a, object b) { return ReferenceEquals(a,b); }
+    public static bool Different(object a, object b) { return !Same(a,b); }
+    public static AutonomyStatus Autonomy(Labor subject) { return autonomy; }
+    public static void SetAutonomy(Labor subject,AutonomyStatus value) { autonomy=value; }
+    public static float Clock() { return clock; }
+    public static Project Current(Labor subject) { return Same(subject,w) ? project : otherProject; }
+    public static IOperable<Labor> Operable(Labor subject) { return station; }
+    public static IdleProject Idle(Faction faction) { return idle; }
+    public static void Leave(Labor subject) { station=null; }
+    public static void Reserve(Labor subject) {
+        if (Same(subject,w)) project=idle;
+        else otherProject=idle;
+    }
+    public static void Cancel(Labor subject) { }
+    public static bool Accepts(Project site,Labor subject) { return true; }
+    public static bool Hire(object obj,Labor subject) {
+        if (denyOnce && Same(subject,partner)) { denyOnce=false; return false; }
+        if (!(obj is Project)) station=(IOperable<Labor>)obj;
+        else if (Same(subject,w)) project=(Project)obj;
+        else otherProject=(Project)obj;
+        return true;
+    }
+    public static Labor Operator(object obj) { return null; }
+    public static bool Alive(object obj) { return alive; }
+    public static bool Ready(Project p) { return !editing; }
+    public static int Count(Project p) { return goals; }
+    public static bool HasGoals(Project p) { return goals>0; }
+    public static bool Uncommitted(Project p) { return uncommitted; }
+    public static int Logs(HarvestProject p) { return logs; }
+    public static Ressource Material(GameObject obj) { return new WoodBlock(); }
+    public static Recepteur Bag(object obj) { return null; }
+    public static bool IsEmpty(Recepteur obj) { return !holding; }
+    public static bool HasBolt(Labor subject) { return bolt; }
+    public static int Queue(CraftingStation s) { return queue; }
+    public static bool WorkLeft(CraftingStation s,Labor subject) { return pending; }
+    public static bool AutoStore(CraftingStation s) { return true; }
+    public static bool Pickup(CraftingStation s,out GameObject item) {
+        item=waitingOutput?marker:null;
+        return waitingOutput;
+    }
+    public static GameObject Location(Component obj) {
+        if (obj is Goal) return marker;
+        if (Same(obj,repair)) return repairPlace;
+        assigned=obj;
+        return place;
+    }
+    public static Project ProjectAt(GameObject pos) { return Same(pos,repairPlace) ? repair : assigned as Project; }
+    public static CatapultOperations GunAt(GameObject pos) { return assigned as CatapultOperations; }
+    public static CraftingStation BenchAt(GameObject pos) { return assigned as CraftingStation; }
+
+    static void Check(bool success, string reason) {
+        if (!success) throw new Exception(reason+" at check "+(checks+1));
+        checks++;
+    }
+    static void SetRules(int value) { apply.Invoke(null,new object[]{team,value}); }
+    static void Role(int expected,string reason) {
+        Check((int)duty.GetValue(w)==expected,reason);
+        Check(RtsMode.General(w)==(expected==0 && isWorker),reason+" / general");
+        Check((post.GetValue(w)!=null)==(expected==2),reason+" / post");
+    }
+    static Jobs Filter() {
+        var jobs=new Jobs{idle,build,repair,harvest,clean,bench,gun};
+        RtsMode.Filter(w,jobs);
+        return jobs;
+    }
+    static Jobs NativeFilter() {
+        var jobs=new Jobs();
+        refresh.Invoke(w,new object[]{jobs});
+        return jobs;
+    }
+    static bool Only(object target) {
+        var jobs=Filter();
+        return jobs.Count==1 && Same(jobs[0],target);
+    }
+    static void Assign(Project p) {
+        station=null;
+        project=p;
+        RtsMode.Ordered(w,AutonomyStatus.LockedToOperable);
+    }
+    static void WaitForWork() {
+        Filter();
+        clock+=3;
+        Filter();
+    }
+    static void CheckTransfers() {
+        var q = new Queue<IOrderPackage>();
+        orders.SetValue(w,q);
+        orders.SetValue(partner,new Queue<IOrderPackage>());
+        Assign(build);
+        otherProject=repair;
+        RtsMode.Ordered(partner,AutonomyStatus.LockedToOperable);
+        Check(RtsMode.Transfer(w,partner),"compatible assignments");
+        q.Enqueue(null);
+        Check(!RtsMode.Transfer(w,partner),"do not exchange queued orders");
+        q.Clear();
+        bolt=true;
+        Check(!RtsMode.Transfer(w,partner),"do not exchange a reserved bolt");
+        bolt=false;
+        Check(!RtsMode.Exchange(false,w,partner) && Same(project,build) && Same(otherProject,repair),
+              "respect native transfer rejection");
+        denyOnce=true;
+        Check(!RtsMode.Exchange(true,w,partner) && Same(project,build) && Same(otherProject,repair),
+              "failed handoff restores both crews");
+        Check(Same(post.GetValue(w),place) && Same(post.GetValue(partner),repairPlace),"rollback preserves saved posts");
+        Check(RtsMode.Exchange(true,w,partner) && Same(project,repair) && Same(otherProject,build),
+              "exchange admitted workers");
+        Check(Same(post.GetValue(w),repairPlace) && Same(post.GetValue(partner),place),"posts follow exchanged tasks");
+        RtsMode.Direct(partner);
+        Check(!RtsMode.Transfer(w,partner),"manual worker never selected");
+    }
+    public static int Main() {
+        try { Run(); return 0; }
+        catch (Exception ex) { Console.WriteLine("After {0} checks: {1}",checks,ex); return 1; }
+    }
+    static void Run() {
+        Check(!RtsMode.Enabled(w) && Filter().Count==7,"vanilla filter");
+        Check(NativeFilter().Count==7,"native free agent baseline");
+        SetRules(2 | (4<<4));
+        Check(!RtsMode.Enabled(w) && RtsMode.Radius(w)==40 && NativeFilter().Count==1,
+              "radius works independently of RTS");
+        SetRules(1);
+        Role(0,"new worker");
+        var open=Filter();
+        Check(open.Count==4 && open.Contains(idle) && open.Contains(clean) && open.Contains(bench)
+            && open.Contains(repair),"general labor whitelist");
+        Check(NativeFilter().Count==open.Count,"native general labor filter");
+        Check(RtsMode.Idle(1,w)==0 && RtsMode.Idle(2,w)==2 && RtsMode.Idle(3,w)==3,
+              "suppress wandering but keep sitting and unloading");
+        Check(!RtsMode.Evaluate(repair,Empty<BuildGoal>(),w),"repair is not automatic construction");
+        Check(RtsMode.Evaluate(repair,Empty<RepairGoal>(),w),"repair goal");
+        logs=1;
+        Check(Filter().Contains(harvest),"collect logs");
+        Check(RtsMode.Evaluate(harvest,Empty<CleanUpGoal>(),w),"general labor collects logs");
+        Check(!RtsMode.Evaluate(harvest,Empty<TreeGoal>(),w),"general labor does not fell trees");
+        Assign(harvest);
+        Check(!RtsMode.Evaluate(harvest,Empty<CleanUpGoal>(),w),"woodcutter skips logs");
+        Check(RtsMode.Evaluate(harvest,Empty<TreeGoal>(),w),"woodcutter can fell trees");
+        WaitForWork();
+        Role(0,"logging complete with loose logs left");
+
+        RtsMode.Direct(w);
+        Role(1,"direct order");
+        autonomy=AutonomyStatus.FreeAgent;
+        clock+=60;
+        Check(Filter().Count==0 && RtsMode.Idle(2,w)==0,"manual wait survives native timer");
+        Check(NativeFilter().Count==0,"native manual wait");
+        Check(!RtsMode.AlreadyIn(true,w),"explicit reassignment allowed");
+        RtsMode.Ordered(w,AutonomyStatus.FreeAgent);
+        Role(0,"return to general labor");
+        host=false;
+        RtsMode.Direct(w);
+        Role(0,"client does not alter duty");
+        host=true;
+
+        Assign(build);
+        Role(2,"construction");
+        Check(Only(build),"builder rejects competing jobs");
+        SetRules(3 | (4<<4));
+        Check(NativeFilter().Count==1 && Same(NativeFilter()[0],build),"radius cannot drop an explicit order");
+        SetRules(1);
+        project=idle;
+        Check(Only(build) && Same(project,build),"rebind transient crew loss");
+        clock+=90;
+        Check(Only(build),"unfinished blueprint still holds assignment");
+        goals=0;
+        editing=true;
+        WaitForWork(); Role(2,"editing");
+        editing=false;
+        uncommitted=true;
+        WaitForWork(); Role(2,"uncommitted work");
+        uncommitted=false;
+        holding=true;
+        var unload=Filter();
+        Check(unload.Count==2 && unload.Contains(build) && unload.Contains(idle),"put away current load");
+        WaitForWork(); Role(2,"cargo still in hands");
+        holding=false;
+        bolt=true;
+        WaitForWork(); Role(2,"bolt in hands");
+        bolt=false;
+        Check(Only(build),"empty project grace period");
+        clock+=1;
+        goals=1;
+        Check(Only(build),"next layer appeared");
+        goals=0;
+        clock+=10;
+        Check(Only(build),"grace timer restarted");
+        clock+=2.1f;
+        Check(Filter().Count==0,"completion does not accept a side job in this tick");
+        Role(0,"finished project");
+        Check(Same(project,idle) && autonomy==AutonomyStatus.FreeAgent,"released native lock");
+        Assign(build);
+        RtsMode.Direct(w);
+        Check(Filter().Count==0,"player movement interrupts construction");
+        Role(1,"manual movement after assignment");
+        Assign(build);
+        alive=false;
+        Filter();
+        Role(0,"project removed");
+        alive=true;
+
+        station=bench;
+        RtsMode.Ordered(w,AutonomyStatus.LockedToOperable);
+        Check(Only(bench),"assigned station");
+        WaitForWork(); Role(2,"repeat recipe");
+        queue=0; pending=true;
+        WaitForWork(); Role(2,"station output awaiting pickup");
+        pending=false;
+        waitingOutput=true;
+        WaitForWork(); Role(2,"station output without a local stockpile");
+        waitingOutput=false;
+        WaitForWork(); Role(0,"station complete");
+        station=bench;
+        var leaveIdle=typeof(RtsMode).GetMethod("LeaveIdleStation",BindingFlags.NonPublic|BindingFlags.Static);
+        pending=true;
+        leaveIdle.Invoke(null,new object[]{w});
+        Check(station!=null,"keep temporary crafter with another action");
+        pending=false;
+        leaveIdle.Invoke(null,new object[]{w});
+        Check(station==null,"temporary crafter can haul the finished bolt");
+        station=gun;
+        RtsMode.Ordered(w,AutonomyStatus.LockedToOperable);
+        WaitForWork(); Role(2,"gun remains staffed while waiting");
+        RtsMode.Unstaff(w);
+        Role(0,"operator relieved");
+        station=null;
+        Assign(build);
+        isWorker=false;
+        RtsMode.ProfessionChanged(w);
+        Role(0,"soldier is not a general laborer");
+        isWorker=true;
+        SetRules(0);
+        Check(!RtsMode.Enabled(w) && Filter().Count==7,"RTS disabled");
+        SetRules(1);
+        Role(2,"preserve existing native lock when RTS is enabled");
+        CheckTransfers();
+        Console.WriteLine("PASS {0} RTS role checks",checks);
+    }
+}

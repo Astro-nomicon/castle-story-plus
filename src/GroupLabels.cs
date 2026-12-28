@@ -7,7 +7,7 @@ using UnityEngine.Networking;
 using UnityEngine.UI;
 
 // Separate from the HP canvas so full-health and hidden bars do not hide groups.
-public sealed class GroupLabels : MonoBehaviour {
+public sealed partial class GroupLabels : MonoBehaviour {
     sealed class Badge {
         public uint id;
         public int mask;
@@ -115,6 +115,7 @@ public sealed class GroupLabels : MonoBehaviour {
     }
 
     void LateUpdate() {
+        RefreshOrders();
         if(!canvas) return;
         var camera=StoryProbe.MainCamera();
         bool show=camera && User.LocalUser && !PlusSettings.IsOpen;
@@ -161,6 +162,7 @@ public sealed class GroupLabels : MonoBehaviour {
             var pos=new Vector2(x,box.y);
             if(label.plate.anchoredPosition!=pos) label.plate.anchoredPosition=pos;
         }
+        DrawOrders(camera,scale);
     }
 
     void OnDestroy() {

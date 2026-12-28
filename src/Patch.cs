@@ -24,6 +24,10 @@ public static class CspPatch {
                         ImpactPatch.Apply(game,src);
                         Gameplay(game,hook);
                         StoragePatch.Apply(game);
+                        RtsControlsPatch.Apply(game,src);
+                        RtsModePatch.Apply(game,src);
+                        BuildClaimsPatch.Apply(game,src);
+                        RtsLogisticsPatch.Apply(game,src);
                         EnemySearchPatch.Apply(game,src);
                         CongestionPatch.Apply(game);
                         FogPatch.Apply(game,src);
@@ -262,7 +266,7 @@ public static class CspPatch {
             var at=fn.Body.Instructions.First();
             var pop=Instruction.Create(OpCodes.Pop);
             prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ldarg,fn.Parameters.Last()));
-            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Call,hook(idle?"BoltSupply.Delivery":"BallistaCrew.WorkerIcon")));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Call,hook(idle?"RtsMode.Errand":"BallistaCrew.WorkerIcon")));
             prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Dup));
             prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Brfalse,pop));
             prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ret));
@@ -530,6 +534,8 @@ public static class CspPatch {
         prefix(method("Brix.Input.CameraScript","Update"),"UnitBars.Tick");
         prefix(method("Brix.Input.InputModeController","Update"),"BricktronGroups.Tick");
         prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"GroupSave.Listen");
+        prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"RtsNetwork.Listen");
+        prefix(method("Brix.Game.User","CmdSetLevelReady"),"RtsNetwork.PeerReady");
         prefix(method("Brix.Legacy.Vidangeur","Update"),"UnitBars.Tick");
         prefix(method("GA_Queue","SubmitError"),"Failed");
         var loop=method("GA_Queue/<SubmitQueue>c__Iterator0","MoveNext");

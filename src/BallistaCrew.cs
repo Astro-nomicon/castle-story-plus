@@ -38,7 +38,7 @@ public static class BallistaCrew
         Labor nearest=null;
         float best=float.PositiveInfinity;
         foreach(var worker in Object.FindObjectsOfType<Labor>()){
-            if(!Free(worker) || worker.affiliation.faction!=gun.affiliation.faction)continue;
+            if(!Free(worker) || worker.affiliation.faction!=gun.affiliation.faction || !RtsMode.General(worker))continue;
             float distance=(worker.transform.position-gun.transform.position).sqrMagnitude;
             if(distance<best){best=distance;nearest=worker;}
         }
@@ -59,7 +59,7 @@ public static class BallistaCrew
     }
     public static bool Interact(CatapultOperations gun,Labor worker)
     {
-        return gun && worker && Assign(gun.gameObject,worker.gameObject);
+        return gun && worker && (RtsMode.Staff(gun,worker) || Assign(gun.gameObject,worker.gameObject));
     }
     public static bool Assign(GameObject weapon,GameObject unit)
     {
@@ -75,6 +75,7 @@ public static class BallistaCrew
         // A group move must not evict the first worker while he is walking.
         if(gun.Operator && gun.Operator!=worker)return true;
         if(!gun.Operator && !gun.Hire(worker))return true;
+        RtsMode.PinGun(gun,worker);
         // Labor.SendOrder(User) calls LeaveOperation before it starts walking.
         // This is the work phase of the assignment we just accepted.
         gun.CrankAndAimInstruction.Send(worker,Labor.DecisionSource.Project);
@@ -117,6 +118,7 @@ public static class BallistaCrew
         if(!worker)return;
         gun.GetComponent<BallistaRack>().LeaveDeck();
         gun.Fire(worker);
+        RtsMode.Unstaff(worker);
         worker.Autonomy=AutonomyStatus.FreeAgent;
         worker.AssignToIdle();
     }

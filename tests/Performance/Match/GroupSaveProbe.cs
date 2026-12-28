@@ -30,6 +30,8 @@ public sealed class MatchProbe : MonoBehaviour {
     static bool IsLab(){
 #if LOOPBACK
         const string lab="/build/match-loopback/A";
+#elif RTS
+        const string lab="/build/match-rts-release/A";
 #else
         const string lab="/build/match-group-save/A";
 #endif
@@ -161,6 +163,23 @@ public sealed class MatchProbe : MonoBehaviour {
         return tags.Count==5 && tags.Contains("0") && tags.Contains("1") && tags.Contains("5") &&
             tags.Contains("1\u00b75") && tags.IndexOf("1")!=tags.LastIndexOf("1");
     }
+#if RTS
+    // Test a real project reference, independent of the worker's temporary task.
+    // The test plateau may be empty, so inspect it before the idle grace period.
+    void CheckAssignment(bool restored){
+        var target=FindObjectOfType<HarvestProject>();
+        if(!target)throw new Exception("Test harvest project missing");
+        var w=workers[3];
+        if(!restored)Brix.UI.UIGameActor.AssignCharacterToProject(target,w);
+        const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+        var where=typeof(Labor).GetField("CSP_Post",fields).GetValue(w) as GameObject;
+        int duty=(int)typeof(Labor).GetField("CSP_Duty",fields).GetValue(w);
+        Log("RTS project "+(restored?"restored":"assigned")+" "+WorkerName(w)+" duty "+duty+
+            " post "+(where==target.gameObject)+" member "+(w.Project==target)+" goals "+target.GoalCounts());
+        if(duty!=2 || where!=target.gameObject || (!restored && w.Project!=target))
+            throw new Exception("Harvest assignment did not survive");
+    }
+#endif
     void Save(){
         string saves=FullPath("Info/Saves");
         if(!IsLab() || !String.Equals(saves,FullPath(AssetDispensary.saves.officialPath),StringComparison.OrdinalIgnoreCase) ||
@@ -195,7 +214,7 @@ public sealed class MatchProbe : MonoBehaviour {
     IEnumerator Run(){
         float at=Time.realtimeSinceStartup+2;
         while(Time.realtimeSinceStartup<at)yield return null;
-#if LOOPBACK
+#if LOOPBACK || RTS
         var wire=new Loopback().Run();
         while(wire.MoveNext())yield return null;
         Log("UNet loopback OK");
@@ -224,9 +243,67 @@ public sealed class MatchProbe : MonoBehaviour {
             var settings=Type.GetType("PlusSettings, CastleStoryPlus",true);
             settings.GetField("Bars").SetValue(null,pass==0);
             settings.GetField("ShowFull").SetValue(null,true);
+#if RTS
+            if(pass==1){
+                FindWorkers(true);
+                CheckAssignment(true);
+                // A Lua-created beacon starts as a draft. Confirm the empty
+                // order after the load so the worker may return to the crew.
+                var draft=FindObjectOfType<HarvestProject>();
+                draft.Commit();
+                if(!draft.ReadyToAssignGoals() || draft.HasGoals())throw new Exception("Expected empty, committed harvest order");
+            }
+#endif
             at=Time.realtimeSinceStartup+3;
             while(Time.realtimeSinceStartup<at)yield return null;
             FindWorkers(pass==1);
+#if RTS
+            var flags=BindingFlags.NonPublic|BindingFlags.Static;
+            var apply=typeof(RtsNetwork).GetMethod("Change",flags);
+            if(pass==0){
+                if(RtsMode.LocalEnabled())throw new Exception("New map inherited RTS");
+                apply.Invoke(null,new object[]{1});
+                apply.Invoke(null,new object[]{2});
+                var cmd=User.LocalUser.GetComponent<UNetContextualCmd>();
+                cmd.CallCmdBatchedContextualActionVector(new[]{workers[0].gameObject},
+                    workers[0].transform.position+Vector3.right,Brix.Input.ContextualOrders.ActionType.Primary);
+                cmd.CallCmdBatchedContextualActionVector(new[]{workers[0].gameObject},
+                    workers[0].transform.position+Vector3.forward,(Brix.Input.ContextualOrders.ActionType)4);
+            }
+            Select(0,1);frameGroup=true;
+            at=Time.realtimeSinceStartup+6;
+            while(Time.realtimeSinceStartup<at)yield return null;
+            Log("RTS pass "+pass+" mode "+RtsMode.LocalEnabled()+" range "+RtsMode.Radius(workers[0])+
+                " general "+RtsMode.General(workers[0])+" / "+RtsMode.General(workers[1]));
+            if(!RtsMode.LocalEnabled() || RtsMode.Radius(workers[0])!=40 ||
+               RtsMode.General(workers[0]) || !RtsMode.General(workers[1]))throw new Exception("RTS roles or settings");
+            int rtsLabels=0;
+            foreach(var text in FindObjectsOfType<Text>())if(text.gameObject.name=="RTS assignment" && text.isActiveAndEnabled){
+                Log("RTS label "+text.text);rtsLabels++;
+            }
+            if(rtsLabels!=2)throw new Exception("Expected two selected roles, got "+rtsLabels);
+            Application.CaptureScreenshot("rts-"+pass+".png");yield return null;
+            if(pass==0){
+                settings.GetMethod("TogglePanel",flags).Invoke(null,null);
+                settings.GetMethod("OpenOrders",flags).Invoke(null,null);
+                yield return null;
+                var label=(Text)settings.GetField("distanceLabel",flags).GetValue(null);
+                if(!label.text.Contains("40 ") || !label.text.Contains("(20 ") ||
+                   label.transform.parent.Find("Defense"))throw new Exception("Invalid faction controls");
+                Log("RTS menu "+label.text);
+                Application.CaptureScreenshot("rts-settings.png");yield return null;
+                settings.GetMethod("TogglePanel",flags).Invoke(null,null);
+            }else{
+                if(!RtsMode.General(workers[3]))throw new Exception("Empty harvest project kept its worker");
+                Log("RTS completed project returned worker");
+                Select(0);
+                Brix.UI.UIGameActor.MakeSelectionFreeAgents();yield return null;
+                if(!RtsMode.General(workers[0]))throw new Exception("Idle crew did not release worker");
+                apply.Invoke(null,new object[]{1});
+                if(RtsMode.LocalEnabled())throw new Exception("RTS disable failed");
+            }
+            Select();
+#endif
             if(pass==0){
                 frameGroup=true;
                 yield return null;
@@ -274,6 +351,9 @@ public sealed class MatchProbe : MonoBehaviour {
             Select(5);Press(9);yield return null;Expect(5);
             Log("groups 1, 5, 0, overlap and empty 9 OK pass "+pass);
             if(pass==0){
+#if RTS
+                CheckAssignment(false);
+#endif
                 Save();
                 // Later edits must not leak into the earlier snapshot.
                 Select(5);Press(1,KeyCode.LeftControl);yield return null;

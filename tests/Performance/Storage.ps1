@@ -6,7 +6,7 @@ $repo=(Resolve-Path "$PSScriptRoot\..\..").Path
 Add-Type -Path "$repo\build\Mono.Cecil.dll"
 $test=(New-Item -ItemType Directory -Path "$repo\build\storage-$([Guid]::NewGuid())").FullName
 $file='Assembly-CSharp-firstpass.dll'
-foreach($name in 'UnityEngine','UnityEngine.Networking','UnityEngine.UI','Brix.Core','brix-common','Smooth.Foundations','MoonSharp.Interpreter'){
+foreach($name in 'UnityEngine','UnityEngine.Networking','UnityEngine.UI','Brix.Core','brix-common','Smooth.Foundations','MoonSharp.Interpreter','CastleStoryPlus'){
     Copy-Item "$Managed\$name.dll" $test
 }
 $refs='UnityEngine','UnityEngine.Networking','Brix.Core','brix-common','Assembly-CSharp-firstpass' |

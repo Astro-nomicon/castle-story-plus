@@ -1,4 +1,4 @@
-param([ValidatePattern('^[AB][0-9]+$')][string[]]$Order=@('A1','B1'),[switch]$Bridge,[switch]$Groups,[switch]$GroupSave,[switch]$Loopback,[switch]$Rts)
+param([ValidatePattern('^[AB][0-9]+$')][string[]]$Order=@('A1','B1'),[switch]$Bridge,[switch]$Groups,[switch]$GroupSave,[switch]$Loopback,[switch]$Rts,[switch]$RequireCleanExit)
 $ErrorActionPreference='Stop'
 $name='match-cycles';$version='1.2.9';$tag='Cycle'
 if($Loopback -or $Rts){$GroupSave=$true}
@@ -7,7 +7,7 @@ if($Groups -or $GroupSave){
     if($Bridge -or ($Order -match '^B')){throw 'Use side A for the group probe'}
     $name='match-groups';$version='1.2.11';$tag='Groups'
     if($GroupSave){$name='match-group-save';$version='1.2.12'}
-    if($Rts){$name='match-rts-release';$version='1.4.0'}
+    if($Rts){$name='match-rts-exit';$version='1.4.2'}
     if($Loopback){$name='match-loopback';$version='1.3.0'}
 }
 $lab=(Resolve-Path "$PSScriptRoot\..\..\..\build\$name").Path
@@ -36,7 +36,12 @@ foreach($id in $Order){
     $messages=Get-Content "$root\$id.log" | Where-Object {$_ -match "^\[$tag\]"}
     $messages
     if(!($messages -match "\[$tag\] PASS") -or ($messages -match "\[$tag\] FAIL")){throw "Invalid run $id"}
-    if($proc.ExitCode -ne 0 -or (Select-String -Quiet -SimpleMatch 'Crash!!!' -LiteralPath "$root\$id.log")){
-        Write-Warning "Player exited abnormally after capture in $id"
+    # Unity can report a native crash after the last PASS and still exit with code 0.
+    $crashed=Select-String -Quiet -SimpleMatch 'Crash!!!','**** Crash! ****' -LiteralPath "$root\$id.log"
+    $exitStatus="Player $id exit code $($proc.ExitCode), crash in log: $crashed"
+    Set-Content -LiteralPath "$lab\results\$id-exit.txt" -Value $exitStatus -Encoding ascii
+    if($proc.ExitCode -ne 0 -or $crashed){
+        if($RequireCleanExit){throw $exitStatus}
+        Write-Warning $exitStatus
     }
 }

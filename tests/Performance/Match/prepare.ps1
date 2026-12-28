@@ -3,7 +3,7 @@ param(
     [string]$Baseline='release-1.2.0\base',
     [string]$Candidate='plus-test-1.2.7\base',
     [string]$Name='match-stage7',
-    [ValidateSet('1.2.0','1.2.2','1.2.7','1.2.8','1.2.9','1.2.11','1.2.12','1.3.0','1.4.0')][string]$BaselineVersion='1.2.0',
+    [ValidateSet('1.2.0','1.2.2','1.2.7','1.2.8','1.2.9','1.2.11','1.2.12','1.3.0','1.4.0','1.4.2')][string]$BaselineVersion='1.2.0',
     [switch]$BaselineOnly,
     [switch]$Refresh,
     [switch]$Memory,
@@ -35,9 +35,9 @@ if($Groups){
         $Baseline='plus-test-1.2.12\base'
         $BaselineVersion='1.2.12'
         if($Rts){
-            $Name='match-rts-release'
-            $Baseline='release-1.4.0\base'
-            $BaselineVersion='1.4.0'
+            $Name='match-rts-exit'
+            $Baseline='release-1.4.2\base'
+            $BaselineVersion='1.4.2'
         }
         if($Loopback){
             $Name='match-loopback'

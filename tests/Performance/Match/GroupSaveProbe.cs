@@ -31,7 +31,7 @@ public sealed class MatchProbe : MonoBehaviour {
 #if LOOPBACK
         const string lab="/build/match-loopback/A";
 #elif RTS
-        const string lab="/build/match-rts-release/A";
+        const string lab="/build/match-rts-exit/A";
 #else
         const string lab="/build/match-group-save/A";
 #endif

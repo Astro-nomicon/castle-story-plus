@@ -9,6 +9,30 @@ internal static class MemoryPatch
     {
         ReuseSequence(game);
         DeferSoundCallback(game);
+        StopShareNodeRegistrationOnExit(game);
+    }
+
+    // ShareNode returns itself to a pool and requests another finalizer for
+    // its next use. Mono drains that queue at shutdown, even for rooted nodes.
+    // Keep Release and the existing finally, but let the queue empty on exit.
+    static void StopShareNodeRegistrationOnExit(ModuleDefinition game)
+    {
+        var type=game.GetType("Motus.Behavior.Sharer/ShareNode");
+        var body=type.Methods.Single(m=>m.Name=="Finalize").Body;
+        var register=body.Instructions.Single(i=>i.OpCode==OpCodes.Call &&
+            ((MethodReference)i.Operand).FullName=="System.Void System.GC::ReRegisterForFinalize(System.Object)");
+        var load=register.Previous;
+        if(load.OpCode!=OpCodes.Ldarg_0 || load.Previous.OpCode!=OpCodes.Call ||
+           load.Previous.Operand!=type.Methods.Single(m=>m.Name=="Release") ||
+           register.Next.OpCode!=OpCodes.Leave || body.ExceptionHandlers.Count!=1 ||
+           body.ExceptionHandlers[0].HandlerType!=ExceptionHandlerType.Finally)
+            throw new InvalidDataException("ShareNode finalizer version");
+        // Bind to the game's mscorlib, not the patch builder's .NET runtime.
+        var env=new TypeReference("System","Environment",game,((MethodReference)register.Operand).DeclaringType.Scope);
+        var shuttingDown=new MethodReference("get_HasShutdownStarted",game.TypeSystem.Boolean,env);
+        var il=body.GetILProcessor();
+        il.InsertBefore(load,il.Create(OpCodes.Call,shuttingDown));
+        il.InsertBefore(load,il.Create(OpCodes.Brtrue,register.Next));
     }
 
     // Brancher returns each sequence (including its child list) to the same

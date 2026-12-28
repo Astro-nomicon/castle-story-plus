@@ -8,6 +8,7 @@ using Brix.Game.AI.Damage;
 
 public static class UnitBars {
     static readonly List<Component> units=new List<Component>(64);
+    internal static IList<Component> Units { get { return units; } }
     static readonly List<Component> owned=new List<Component>(32);
     static readonly List<Image> tracks=new List<Image>(32);
     static readonly List<Image> fills=new List<Image>(32);

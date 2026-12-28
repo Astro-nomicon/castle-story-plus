@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Баллиста · Castle Story Plus</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:3vw;max-width:1640px;background:#1a222b;color:#f6f1e7;font:16px/1.45 system-ui,sans-serif}
+header,nav,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+small{font-size:12px;font-weight:700;letter-spacing:2px;color:#edbb76}
+h1,h2,p{margin:0}h1{font-size:clamp(28px,3vw,42px)}h2{font-size:21px}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2vw;margin:22px 0}
+article{background:#293642;border-radius:14px;overflow:hidden}
+img{display:block;width:100%;height:min(58vh,45vw);object-fit:contain;background:#f3f6fb;cursor:zoom-in}
+footer{padding:18px}button,a{color:inherit;font:inherit;border:1px solid #61747f;border-radius:8px;background:transparent;padding:8px 14px;text-decoration:none;cursor:pointer}
+button[aria-pressed=true],a:hover{color:#172331;background:#edbb76;border-color:#edbb76}
+p{color:#becbd5}dialog{border:none;padding:0;border-radius:10px}dialog::backdrop{background:#121923de}
+dialog img{width:min(92vw,90vh);height:min(92vw,90vh);cursor:zoom-out}
+@media(max-width:720px){main{grid-template-columns:1fr;gap:18px}img{height:82vw}header{gap:16px}}
+</style>
+<header><div><small>CASTLE STORY PLUS</small><h1>Баллиста</h1></div>
+<nav><button aria-pressed="true" data-view="Front">Спереди</button><button aria-pressed="false" data-view="Ballista">От оператора</button></nav></header>
+<main>
+<article><img src="Ballista/Front.png" alt="Первая баллиста"><footer><div><small>01</small><h2>Продольные опоры</h2><p>Узкие плечи с плавным изгибом</p></div><a href="Ballista/Ballista.glb" download>GLB ↓</a></footer></article>
+<article><img src="BallistaV2/Front.png" alt="Вторая баллиста"><footer><div><small>02</small><h2>Крестовина из брёвен</h2><p>Усиленные плечи с обратным изгибом</p></div><a href="BallistaV2/Ballista.glb" download>GLB ↓</a></footer></article>
+</main><p>Нажмите на изображение, чтобы увеличить его. Ракурсы совпадают, масштаб подобран для каждой модели отдельно.</p>
+<dialog><img alt="Увеличенный вид"></dialog>
+<script>
+const pictures=document.querySelectorAll('article img'), dialog=document.querySelector('dialog');
+for(const button of document.querySelectorAll('button'))button.onclick=()=>{
+ for(const b of document.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===button));
+ for(const img of pictures)img.src=img.src.replace(/[^/]+\.png$/,button.dataset.view+'.png');
+};
+for(const img of pictures)img.onclick=()=>{dialog.firstChild.src=img.src;dialog.showModal()};
+dialog.onclick=()=>dialog.close();
+</script></html>

@@ -26,8 +26,388 @@ public static class CspPatch {
             }
         }
     }
+    // Keep gameobjects.json on native component types. The factory has already
+    // instantiated the weapon or station when the game populates its properties.
+    static void SaveProperty(TypeDefinition owner, MethodReference attribute,
+        MethodReference read, MethodReference write){
+        const string key="CSP_Bolts";
+        const MethodAttributes flags=MethodAttributes.Public|MethodAttributes.SpecialName|MethodAttributes.HideBySig;
+        var getter=new MethodDefinition("get_"+key,flags,read.ReturnType);
+        var setter=new MethodDefinition("set_"+key,flags,write.ReturnType);
+        setter.Parameters.Add(new ParameterDefinition(read.ReturnType));
+        owner.Methods.Add(getter);
+        owner.Methods.Add(setter);
+        foreach(var fn in new[]{getter,setter}){
+            var body=fn.Body.GetILProcessor();
+            body.Emit(OpCodes.Ldarg_0);
+            if(fn==setter) body.Emit(OpCodes.Ldarg_1);
+            body.Emit(OpCodes.Call,fn==getter ? read : write);
+            body.Emit(OpCodes.Ret);
+        }
+        var prop=new PropertyDefinition(key,PropertyAttributes.None,read.ReturnType){GetMethod=getter,SetMethod=setter};
+        prop.CustomAttributes.Add(new CustomAttribute(attribute));
+        owner.Properties.Add(prop);
+    }
+    static void Icons(ModuleDefinition game,Func<string,MethodReference> hook){
+        const string ns="Brix.UI.Icons.";
+        var keys=game.GetType(ns+"IconKeys");
+        var key=game.GetType(ns+"IconKey");
+        var ctor=key.Methods.Single(m=>m.Name==".ctor" && m.Parameters.Count==2);
+        var init=keys.Methods.Single(m=>m.Name==".cctor").Body;
+        var end=init.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
+        var il=init.GetILProcessor();
+        // Append after the game's last key to keep the original IDs unchanged.
+        foreach(string name in new[]{"CSP_Ballista","CSP_WoodBolt","CSP_IronBolt","CSP_Auto","CSP_AnyBolt"}){
+            var field=new FieldDefinition(name,FieldAttributes.Public|FieldAttributes.Static,key);
+            keys.Fields.Add(field);
+            il.InsertBefore(end,Instruction.Create(OpCodes.Ldstr,"CastleStoryPlus"));
+            il.InsertBefore(end,Instruction.Create(OpCodes.Ldstr,name));
+            il.InsertBefore(end,Instruction.Create(OpCodes.Newobj,ctor));
+            il.InsertBefore(end,Instruction.Create(OpCodes.Stsfld,field));
+        }
+        var get=game.GetType(ns+"IconDB").Methods.Single(m=>m.Name=="GetIcon" &&
+            m.Parameters.Count==1 && m.Parameters[0].ParameterType.FullName==key.FullName);
+        il=get.Body.GetILProcessor();
+        var entry=get.Body.Instructions.First();
+        var pop=Instruction.Create(OpCodes.Pop);
+        il.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(entry,Instruction.Create(OpCodes.Call,hook("BallistaIcons.Lookup")));
+        il.InsertBefore(entry,Instruction.Create(OpCodes.Dup));
+        il.InsertBefore(entry,Instruction.Create(OpCodes.Brfalse,pop));
+        il.InsertBefore(entry,Instruction.Create(OpCodes.Ret));
+        il.InsertBefore(entry,pop);
+    }
+    static void BallistaInteractions(ModuleDefinition game,Func<string,MethodReference> hook){
+        // UNetContextualCmd already checked ownership. Leave the package empty:
+        // SendOrder(User) would immediately dismiss the newly hired operator.
+        var actor=game.GetType("Brix.Input.ContextualOrders.ContextualActor");
+        var click=game.GetType("Brix.Input.ContextualOrders.BuilderActor").Methods.Single(m=>m.Name=="ToCatapult");
+        var il=click.Body.GetILProcessor();
+        var first=click.Body.Instructions.First();
+        il.InsertBefore(first,Instruction.Create(OpCodes.Ldarg_1));
+        il.InsertBefore(first,Instruction.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(first,Instruction.Create(OpCodes.Ldfld,actor.Fields.Single(f=>f.Name=="subject")));
+        il.InsertBefore(first,Instruction.Create(OpCodes.Call,hook("BallistaCrew.Interact")));
+        il.InsertBefore(first,Instruction.Create(OpCodes.Brfalse,first));
+        il.InsertBefore(first,Instruction.Create(OpCodes.Ret));
+
+        var station=click.DeclaringType.Methods.Single(m=>m.Name=="ToCraftingStation");
+        var action=station.Body.Instructions.Single(i=>i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).Name=="GetContextualAction");
+        action.OpCode=OpCodes.Call;
+        action.Operand=hook("BoltSupply.StationOrder");
+
+        // Preserve the game's eligibility, faction and reachability checks. Rank
+        // only candidates that already passed them, keeping distance as tie-breaker.
+        var knowledge=game.GetType("Brix.Game.AI.KnowledgeSpace.KnowledgeUtility");
+        foreach(bool pickup in new[]{true,false}){
+            var distance=knowledge.Methods.Single(m=>m.Name==(pickup?"PickupDistance":"StorageDistance"));
+            var bonus=distance.Body.Instructions.Single(i=>i.Operand is MethodReference &&
+                ((MethodReference)i.Operand).Name==(pickup?"PickupDistanceBonus":"StoreDistanceBonusFor"));
+            bonus.OpCode=OpCodes.Call;
+            bonus.Operand=hook(pickup?"BoltSupply.PickupBonus":"BoltSupply.StorageBonus");
+        }
+
+        var transfer=game.GetType("Brix.Input.ContextualOrders.BuilderActor").Methods.Single(m=>m.Name=="ToTransferable");
+        il=transfer.Body.GetILProcessor();
+        foreach(var load in transfer.Body.Instructions.Where(i=>i.OpCode==OpCodes.Ldsfld &&
+            ((FieldReference)i.Operand).Name.StartsWith("SmartTransfer")).ToArray()){
+            var after=load.Next;
+            il.InsertBefore(after,Instruction.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(after,Instruction.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(after,Instruction.Create(OpCodes.Ldfld,actor.Fields.Single(f=>f.Name=="subject")));
+            il.InsertBefore(after,Instruction.Create(OpCodes.Call,hook("BoltSupply.TransferOrder")));
+        }
+
+        var cursor=game.GetType("Brix.Input.CursorController");
+        var hand=cursor.Methods.Single(m=>m.Name=="HoveringTool_WithSelectedBricktron_WhoCanEquipTool");
+        il=hand.Body.GetILProcessor();
+        first=hand.Body.Instructions.First();
+        foreach(var name in new[]{"get_GameObjectHovered","get_FirstSelectedCharacter"}){
+            il.InsertBefore(first,Instruction.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first,Instruction.Create(OpCodes.Call,cursor.Methods.Single(m=>m.Name==name)));
+        }
+        il.InsertBefore(first,Instruction.Create(OpCodes.Call,hook("BallistaCrew.CanInteract")));
+        il.InsertBefore(first,Instruction.Create(OpCodes.Brfalse,first));
+        il.InsertBefore(first,Instruction.Create(OpCodes.Ldc_I4_1));
+        il.InsertBefore(first,Instruction.Create(OpCodes.Ret));
+
+        var update=game.GetType("Brix.Game.AI.Interaction").Methods.Single(m=>m.Name=="UpdateCarrying");
+        il=update.Body.GetILProcessor();
+        var next=update.Body.Instructions.Single(i=>i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).Name=="CarryType").Next;
+        il.InsertBefore(next,Instruction.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(next,Instruction.Create(OpCodes.Call,hook("BoltSupply.CarryProp")));
+
+        // ResetDescriptions rebuilds capacity AFTER calling DoExcludeAll.
+        var regen=game.GetType("Brix.Game.Semantique.Recepteur").Methods.Single(m=>m.Name=="RegenerateDescriptionsWithExclusions");
+        il=regen.Body.GetILProcessor();
+        var end=regen.Body.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
+        end.OpCode=OpCodes.Ldarg_0; // include direct branches to the return
+        il.Emit(OpCodes.Call,hook("BoltSupply.ReserveCapacity"));
+        il.Emit(OpCodes.Ret);
+    }
+
     static void Gameplay(ModuleDefinition game,Func<string,MethodReference> hook){
+        Icons(game,hook);
+        BallistaInteractions(game,hook);
         Func<string,string,MethodDefinition> method=(t,n)=>game.GetType(t).Methods.Single(x=>x.Name==n);
+        foreach(var cmd in new[]{"AddMoveToVolumeGoal:Move:2","AddMoveToGoal:MovePoint:4","AddCallToArmsGoal:Mobilize:1","AssignWorker:Assign:2","WorkOnCatapult:Assign:2"}){
+            var parts=cmd.Split(':');
+            var fn=method("Brix.Game.Network."+ (parts[1]=="Assign"?"UNetCatapult":"UNetProjectCmd"),"Cmd"+parts[0]);
+            var at=fn.Body.Instructions.First(x=>x.Operand is MethodReference && ((MethodReference)x.Operand).Name=="IsOwnedBy").Next.Next;
+            var prefixIL=fn.Body.GetILProcessor();
+            for(int i=0;i<int.Parse(parts[2]);i++)prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ldarg,fn.Parameters[i]));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Call,hook("BallistaCrew."+parts[1])));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Brfalse,at));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ret));
+        }
+        var recall=method("UIGameObserver","lua_BackToWork");
+        recall.Body.GetILProcessor().InsertBefore(recall.Body.Instructions.First(),Instruction.Create(OpCodes.Call,hook("BallistaCrew.Recall")));
+        foreach(bool idle in new[]{true,false}){
+            var fn=idle?method("IdleProject","PackageFor"):method("Brix.Game.AI.AutonomyStatus","GetIcon");
+            var prefixIL=fn.Body.GetILProcessor();
+            var at=fn.Body.Instructions.First();
+            var pop=Instruction.Create(OpCodes.Pop);
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ldarg,fn.Parameters.Last()));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Call,hook(idle?"BoltSupply.Delivery":"BallistaCrew.WorkerIcon")));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Dup));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Brfalse,pop));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ret));
+            prefixIL.InsertBefore(at,pop);
+        }
+        {
+            var fn=method("Brix.Game.Components.CraftingLabor","<ProcessQueue>m__3");
+            var prefixIL=fn.Body.GetILProcessor();
+            var at=fn.Body.Instructions.First();
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ldarg_0));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Call,hook("BoltSupply.Blocked")));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Brfalse,at));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ldc_I4_0));
+            prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ret));
+        }
+        const string cat="Brix.Game.Components.CatapultSpace.Catapult";
+        var damage=game.GetType("Brix.Game.AI.Damage.BricktronDamageReceiver");
+        var ignored=Convert.ToInt32(game.GetType("Brix.Game.AI.Damage.DamageReaction").Fields.Single(f=>f.Name=="Ignored").Constant);
+        foreach(var fn in damage.Methods.Where(m=>m.Name=="ReceiveAttack" || m.Name=="ApplyDamage")
+            .Concat(new[]{method("Brix.Game.AI.Damage.DamageReceiver","get_IsInvincible"),
+                method("Brix.Game.AI.Nodes.AttackInfo","IsEnemy")})){
+            var shield=fn.Body.GetILProcessor();
+            var firstCheck=fn.Body.Instructions.First();
+            bool volume=fn.Name=="IsEnemy";
+            shield.InsertBefore(firstCheck,Instruction.Create(volume?OpCodes.Ldarg_1:OpCodes.Ldarg_0));
+            shield.InsertBefore(firstCheck,Instruction.Create(OpCodes.Call,hook(volume?"BallistaRack.ProtectedVolume":"BallistaRack.Shielded")));
+            shield.InsertBefore(firstCheck,Instruction.Create(OpCodes.Brfalse,firstCheck));
+            if(fn.Name=="ReceiveAttack")shield.InsertBefore(firstCheck,Instruction.Create(OpCodes.Ldc_I4,ignored));
+            if(fn.Name=="get_IsInvincible")shield.InsertBefore(firstCheck,Instruction.Create(OpCodes.Ldc_I4_1));
+            if(volume)shield.InsertBefore(firstCheck,Instruction.Create(OpCodes.Ldc_I4_0));
+            shield.InsertBefore(firstCheck,Instruction.Create(OpCodes.Ret));
+        }
+        var radius=method("ObjectsHighlightDriver","CacheCirclesKeys");
+        var radiusIL=radius.Body.GetILProcessor();
+        var radiusEnd=radius.Body.Instructions.Last();
+        radiusIL.InsertBefore(radiusEnd,Instruction.Create(OpCodes.Dup));
+        radiusIL.InsertBefore(radiusEnd,Instruction.Create(OpCodes.Call,hook("BallistaUI.RegisterRadius")));
+        var hire=method(cat+"Operations","Hire");
+        var hireBody=hire.Body.GetILProcessor();
+        var hireHead=hire.Body.Instructions.First();
+        hireBody.InsertBefore(hireHead,Instruction.Create(OpCodes.Ldarg_0));
+        hireBody.InsertBefore(hireHead,Instruction.Create(OpCodes.Ldarg_1));
+        hireBody.InsertBefore(hireHead,Instruction.Create(OpCodes.Call,hook("BallistaCrew.LockOperator")));
+        var hireEnd=hire.Body.Instructions.Last();
+        hireBody.InsertBefore(hireEnd,Instruction.Create(OpCodes.Ldarg_0));
+        hireBody.InsertBefore(hireEnd,Instruction.Create(OpCodes.Call,hook("BallistaCrew.EndHire")));
+        foreach(var name in new[]{"OnHoverAny","OnLeaveAny"}){
+            var hover=method("Brix.Input.CatapultTargetPicker",name);
+            bool enter=name=="OnHoverAny";
+            var change=hover.Body.Instructions.Single(i=>i.OpCode==OpCodes.Callvirt &&
+                ((MethodReference)i.Operand).Name==(enter?"Viser":"ArreterDeViser"));
+            change.OpCode=OpCodes.Call;
+            if(enter){
+                var preview=hover.Body.GetILProcessor();
+                preview.InsertBefore(change,Instruction.Create(OpCodes.Ldarg_0));
+                preview.InsertBefore(change,Instruction.Create(OpCodes.Ldfld,
+                    game.GetType("Brix.Input.PickerComponent").Fields.Single(f=>f.Name=="_voxelRayHit")));
+            }
+            change.Operand=hook(enter?"BallistaFire.Preview":"BallistaFire.EndPreview");
+        }
+        const string pie="Brix.Legacy.PieContenu";
+        var wheel=method(pie+"/Menu","Batir");
+        var wheelEnd=wheel.Body.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
+        var wheels=wheel.Body.GetILProcessor();
+        wheels.InsertBefore(wheelEnd,Instruction.Create(OpCodes.Ldarg_0));
+        foreach(var name in new[]{"boutons","boutonAbsent"})
+            wheels.InsertBefore(wheelEnd,Instruction.Create(OpCodes.Ldsfld,game.GetType(pie).Fields.Single(f=>f.Name==name)));
+        wheels.InsertBefore(wheelEnd,Instruction.Create(OpCodes.Call,hook("BallistaUI.Wheel")));
+        var display=method("RecipeDisplay","ShowRecipe");
+        var displayEnd=display.Body.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
+        var di=display.Body.GetILProcessor();
+        di.InsertBefore(displayEnd,Instruction.Create(OpCodes.Ldarg_0));
+        di.InsertBefore(displayEnd,Instruction.Create(OpCodes.Ldarg_1));
+        foreach(var name in new[]{"Bow","Crossbow"}){
+            di.InsertBefore(displayEnd,Instruction.Create(OpCodes.Ldarg_0));
+            di.InsertBefore(displayEnd,Instruction.Create(OpCodes.Ldfld,display.DeclaringType.Fields.Single(f=>f.Name==name)));
+        }
+        di.InsertBefore(displayEnd,Instruction.Create(OpCodes.Call,hook("BallistaUI.Craft")));
+        var disable=method("RecipeDisplay","DisableAll");
+        var de=disable.Body.Instructions.First();
+        disable.Body.GetILProcessor().InsertBefore(de,Instruction.Create(OpCodes.Ldarg_0));
+        disable.Body.GetILProcessor().InsertBefore(de,Instruction.Create(OpCodes.Call,hook("BallistaUI.HideCraft")));
+        foreach(var fn in new[]{method("CatapultOverheadDisplayDriver","NameTag"),method(cat+"Operations","get_Icon"),
+            method(cat+"Body","AjusterRotationModele"),method(cat+"Body","AjusterGizmos")}) {
+            var head=fn.Body.Instructions.First();
+            var ui=fn.Body.GetILProcessor();
+            ui.InsertBefore(head,Instruction.Create(OpCodes.Ldarg_0));
+            if(fn.Name=="NameTag")
+                ui.InsertBefore(head,Instruction.Create(OpCodes.Ldfld,fn.DeclaringType.Fields.Single(f=>f.Name=="operations")));
+            ui.InsertBefore(head,Instruction.Create(OpCodes.Call,hook("BallistaRack.Present")));
+            ui.InsertBefore(head,Instruction.Create(OpCodes.Brfalse,head));
+            if(fn.Name=="NameTag"){
+                ui.InsertBefore(head,Instruction.Create(OpCodes.Ldarg_0));
+                ui.InsertBefore(head,Instruction.Create(OpCodes.Ldfld,fn.DeclaringType.Fields.Single(f=>f.Name=="operations")));
+                ui.InsertBefore(head,Instruction.Create(OpCodes.Call,hook("BallistaUI.NameTag")));
+            }
+            if(fn.Name=="get_Icon")
+                ui.InsertBefore(head,Instruction.Create(OpCodes.Ldsfld,game.GetType("Brix.UI.Icons.IconKeys").Fields.Single(f=>f.Name=="CSP_Ballista")));
+            ui.InsertBefore(head,Instruction.Create(OpCodes.Ret));
+        }
+        var json=game.GetType(cat).Fields.Single(f=>f.Name=="control").CustomAttributes
+            .Single(a=>a.AttributeType.FullName=="Newtonsoft.Json.JsonPropertyAttribute").Constructor;
+        SaveProperty(game.GetType("Brix.Game.Semantique.Recepteur"),json,hook("BoltSupply.SaveDepot"),hook("BoltSupply.RestoreDepot"));
+        SaveProperty(game.GetType(cat),json,hook("BallistaRack.Save"),hook("BallistaRack.Restore"));
+        foreach(var name in new[]{"Workbench","MachineShop"})
+            SaveProperty(game.GetType("Brix.Game.Components."+name),json,hook("BoltSupply.Save"),hook("BoltSupply.Restore"));
+        var recipes=game.GetType("Brix.Lua.LuaCrafting/LuaRecipe");
+        int next=37;
+        foreach(var key in new[]{"WoodBolts","IronBolts"}){
+            if(recipes.Fields.Any(f=>f.HasConstant && (int)f.Constant==next))
+                throw new InvalidDataException("LuaRecipe id collision");
+            recipes.Fields.Add(new FieldDefinition(key,recipes.Fields.Single(f=>f.Name=="Bow").Attributes,recipes){Constant=next++});
+        }
+        var map=method("Brix.Lua.LuaCrafting","MapRecipes");
+        var end=map.Body.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
+        var recipeIL=map.Body.GetILProcessor();
+        recipeIL.InsertBefore(end,Instruction.Create(OpCodes.Ldarg_0));
+        recipeIL.InsertBefore(end,Instruction.Create(OpCodes.Ldarg_1));
+        recipeIL.InsertBefore(end,Instruction.Create(OpCodes.Call,hook("BoltSupply.Register")));
+        var produce=method("Brix.Game.Components.Recipe","ProduceInto");
+        recipeIL=produce.Body.GetILProcessor();
+        var produceEntry=produce.Body.Instructions.First();
+        recipeIL.InsertBefore(produceEntry,Instruction.Create(OpCodes.Ldarg_0));
+        recipeIL.InsertBefore(produceEntry,Instruction.Create(OpCodes.Ldarg_1));
+        recipeIL.InsertBefore(produceEntry,Instruction.Create(OpCodes.Call,hook("BoltSupply.Produce")));
+        recipeIL.InsertBefore(produceEntry,Instruction.Create(OpCodes.Brfalse,produceEntry));
+        recipeIL.InsertBefore(produceEntry,Instruction.Create(OpCodes.Ret));
+        // The native picker sends just a world position. Keep the actual clicked collider too.
+        var targetPicker=method("Brix.Input.CatapultTargetPicker","OnFirstActionAny");
+        var send=targetPicker.Body.Instructions.Single(i=>i.OpCode==OpCodes.Callvirt &&
+            ((MethodReference)i.Operand).Name=="CallCmdSetTarget");
+        var click=targetPicker.Body.GetILProcessor();
+        click.InsertBefore(send,Instruction.Create(OpCodes.Ldarg_0));
+        click.InsertBefore(send,Instruction.Create(OpCodes.Ldfld,
+            game.GetType("Brix.Input.PickerComponent").Fields.Single(f=>f.Name=="_voxelRayHit")));
+        send.OpCode=OpCodes.Call;
+        send.Operand=hook("BallistaAim.Confirm");
+        // Replace the command dispatch only after the game's ownership check.
+        foreach (var command in new[]{"RequestFireAtWill","ClearTarget","RequestHoldFire"}) {
+            var handler=method("Brix.Game.Network.UNetCatapult","Cmd"+command);
+            var dispatch=handler.Body.Instructions.Single(i=>i.OpCode==OpCodes.Callvirt &&
+                ((MethodReference)i.Operand).Name==command);
+            dispatch.OpCode=OpCodes.Call;
+            dispatch.Operand=hook("BallistaAim."+command);
+        }
+        // Keep the stock reachability and crew checks before choosing the loading job.
+        var decide=method(cat+"Operations","DecideWhatToDo");
+        var ammo=decide.Body.Instructions.Single(i=>i.OpCode==OpCodes.Call &&
+            ((MethodReference)i.Operand).Name=="CatapultHasAmmo");
+        var job=decide.Body.GetILProcessor();
+        job.InsertBefore(ammo,Instruction.Create(OpCodes.Dup));
+        job.InsertBefore(ammo,Instruction.Create(OpCodes.Call,hook("BallistaRack.Present")));
+        job.InsertBefore(ammo,Instruction.Create(OpCodes.Brfalse,ammo));
+        job.InsertBefore(ammo,Instruction.Create(OpCodes.Ldarg_1));
+        job.InsertBefore(ammo,Instruction.Create(OpCodes.Call,hook("BallistaRack.DirectJob")));
+        job.InsertBefore(ammo,Instruction.Create(OpCodes.Ret));
+        // Only autonomous job discovery requires a prior assignment. VerifyWorkFor
+        // also runs before the hire step, so keep its eligibility check independent.
+        var discover=method(cat+"Operations","_GetInstruction");
+        var choose=discover.Body.Instructions.Single(i=>i.Operand==decide);
+        var discovery=discover.Body.GetILProcessor();
+        var begin=discover.Body.Instructions.First();
+        var store=choose.Next;
+        discovery.InsertBefore(begin,Instruction.Create(OpCodes.Ldarg_0));
+        discovery.InsertBefore(begin,Instruction.Create(OpCodes.Call,hook("BallistaRack.Present")));
+        discovery.InsertBefore(begin,Instruction.Create(OpCodes.Brfalse,begin));
+        discovery.InsertBefore(begin,Instruction.Create(OpCodes.Ldarg_0));
+        discovery.InsertBefore(begin,Instruction.Create(OpCodes.Ldarg_1));
+        discovery.InsertBefore(begin,Instruction.Create(OpCodes.Call,hook("BallistaRack.Job")));
+        discovery.InsertBefore(begin,Instruction.Create(OpCodes.Br,store));
+        var context=method(cat+"Operations","ContextualActionFor");
+        var orders=context.Body.GetILProcessor();
+        var original=context.Body.Instructions.First();
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Ldarg_0));
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Call,hook("BallistaRack.Present")));
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Brfalse,original));
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Ldarg_0));
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Ldarg_0));
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Ldarg_1));
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Call,hook("BallistaRack.DirectJob")));
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Call,method(cat+"Operations","PackageInstruction")));
+        orders.InsertBefore(original,Instruction.Create(OpCodes.Ret));
+        foreach(var fn in new[]{method(cat+"Control","Piloter"),method(cat+"Control","Declancher"),
+            method(cat+"Operations","CrankAndAimAutonomously"),method(cat+"Operations","<CrankAndAim>m__7"),
+            method(cat+"Operations","HasWorkFor"),method(cat+"Operations","CatapultNeedsWork"),method(cat+"Operations","FetchAndLoadAmmo"),method(cat+"Operations","CanBeLoadedBy"),method(cat+"Operations","<CrankAndAim>m__9")}) {
+            var bodyIL=fn.Body.GetILProcessor();
+            var entry=fn.Body.Instructions.First();
+            bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_0));
+            bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Call,hook("BallistaRack.Present")));
+            bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Brfalse,entry));
+            if(fn.Name=="Piloter"){
+                bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_0));
+                bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_1));
+                bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Callvirt,method(cat+"Control","set_Networkouvrier")));
+                bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Br,entry));
+            } else {
+                // The stock instruction points at an empty autonomous wrapper.
+                // Run the real walk, hire, work and wait sequence only for ballistas.
+                if(fn.Name=="CrankAndAimAutonomously"){
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_0));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_1));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Call,method(cat+"Operations","CrankAndAim")));
+                }
+                if(fn.Name=="<CrankAndAim>m__7"){
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_0));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_1));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Call,hook("BallistaCrew.Arrive")));
+                }
+                if(fn.Name=="FetchAndLoadAmmo"){
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_0));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_1));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Call,hook("BoltSupply.Fetch")));
+                }
+                if(fn.Name=="CatapultNeedsWork")bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldc_I4_1));
+                if(fn.Name=="HasWorkFor"){
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_0));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_1));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Call,hook("BallistaRack.Assigned")));
+                }
+                if(fn.Name=="CanBeLoadedBy") bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldc_I4_0));
+                if(fn.Name=="<CrankAndAim>m__9"){
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ldarg_0));
+                    bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Call,hook("BallistaRack.Done")));
+                }
+                bodyIL.InsertBefore(entry,Instruction.Create(OpCodes.Ret));
+            }
+        }
+        var factories=method("Brix.Utils.Factories.FactoryLoader/<WaitForFactoriesLoaded>c__Iterator2","MoveNext");
+        var processors=factories.Body.Instructions.Single(i=>i.OpCode==OpCodes.Call &&
+            ((MethodReference)i.Operand).FullName.EndsWith(" UnityEngine.Component::GetComponents<Brix.External.Factories.IFactoryPostProcessor>()"));
+        factories.Body.GetILProcessor().InsertBefore(processors,Instruction.Create(OpCodes.Call,hook("Ballista.Register")));
+        var loader=method("Brix.Lua.BrixScriptLoader","MoonSharp.Interpreter.Loaders.IScriptLoader.LoadFile");
+        var ret=loader.Body.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
+        if(ret.Previous.OpCode!=OpCodes.Ldfld || ((FieldReference)ret.Previous.Operand).Name!="code")
+            throw new InvalidDataException("Lua loader");
+        loader.Body.GetILProcessor().InsertBefore(ret,Instruction.Create(OpCodes.Ldarg_1));
+        loader.Body.GetILProcessor().InsertBefore(ret,Instruction.Create(OpCodes.Call,hook("Ballista.Menu")));
         int replaced=0;
         foreach(var fn in new[]{method("Brix.Legacy.LookAt","Refresh"),method("Brix.Legacy.Facing","Face"),method("Brix.Legacy.Vidangeur","FixedUpdate")}) {
             foreach(var i in fn.Body.Instructions) {
@@ -142,4 +522,3 @@ public static class CspPatch {
         list.Insert(0,Instruction.Create(OpCodes.Ldsfld,data));
     }
 }
-

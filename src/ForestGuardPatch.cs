@@ -14,8 +14,8 @@ internal static class ForestGuardPatch
         var young=hook("YoungAt");
         var watch=hook("Watch");
 
-        // Filter the pooled set of standing trees before ForestOrders.Plan
-        // can replace it with planting sites. No TreeRegistry query changes.
+        // Only the ordinary tree search falls through this filter. The
+        // planting branch targets the store itself, past these instructions.
         var refresh=game.GetType("Brix.Game.AI.TreeGoalProvider").Methods.Single(m=>m.Name=="Refresh");
         var save=Call(refresh,"ToPooledHashSet").Next;
         if(save.OpCode!=OpCodes.Stloc_0 ||

@@ -150,3 +150,30 @@ public static partial class PlusSettings {
     static void TogglePanel(){Build();hudPage.SetActive(false);ordersPage.SetActive(false);panel.SetActive(!panel.activeSelf);open.SetActive(general && !panel.activeSelf);Refresh();}
 }
 
+// The host can unspawn a projectile before the local client drains its
+// queued impact event. Leave the first warning intact for each connection.
+public static class HostProjectileLog {
+    static System.WeakReference owner;
+    static float next;
+    static int repeats;
+
+    public static bool Allow(object localConnection,uint netId){
+        if(localConnection==null || !NetworkServer.active)return true;
+        float now=Time.realtimeSinceStartup;
+        if(owner==null || !object.ReferenceEquals(owner.Target,localConnection)){
+            owner=new System.WeakReference(localConnection);
+            repeats=0;
+            next=now+10f;
+            return true;
+        }
+        repeats++;
+        if(now>=next){
+            Debug.LogWarning("[CastleStoryPlus] Missing local KinematicProjectile.EventHitTarget repeats="+
+                repeats+" last netId="+netId);
+            repeats=0;
+            next=now+10f;
+        }
+        return false;
+    }
+}
+

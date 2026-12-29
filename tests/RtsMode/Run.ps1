@@ -20,11 +20,22 @@ $probe=[Mono.Cecil.ModuleDefinition]::ReadModule("$test\Roles.exe")
 $game=[Mono.Cecil.ModuleDefinition]::ReadModule("$Managed\Assembly-CSharp-firstpass.dll",$reader)
 $plus=[Mono.Cecil.ModuleDefinition]::ReadModule("$Managed\CastleStoryPlus.dll",$reader)
 try {
+    $idle=$game.GetType('IdleProject').Methods.Where({$_.Name -eq 'PackageFor'})[0].Body.Instructions
+    $errand=$idle.Where({$_.OpCode.Name -eq 'call' -and $_.Operand.Name -eq 'Errand'})[0]
+    $skip=$errand.Next.Next.Operand
+    if($errand.Next.OpCode.Name -ne 'dup' -or $errand.Next.Next.OpCode.Name -ne 'brfalse' -or
+       $errand.Next.Next.Next.OpCode.Name -ne 'ret' -or $skip.OpCode.Name -ne 'pop' -or
+       $skip.Next.OpCode.Name -ne 'ldarg.1' -or $skip.Next.Next.OpCode.Name -ne 'brtrue' -or
+       $skip.Next.Next.Next.Operand.Name -ne 'Empty' -or $skip.Next.Next.Next.Next.OpCode.Name -ne 'ret' -or
+       $skip.Next.Next.Operand -ne $skip.Next.Next.Next.Next.Next -or $skip.Next.Next.Operand.OpCode.Name -ne 'newobj'){
+        throw 'Expected delivery first, then empty work shortcut before closure'
+    }
     # Preserve real autonomy flags and all injected fields. Only neutralize
     # scene registration and engine initialization in the offline fixture.
     foreach($type in $game.Types.Where({$_.Name -in 'Labor','Task','Goal','BuildGoal','Behavior',
         'GameComponent','Faction','Project','IdleProject','BuildProject','HarvestProject','CleanupProject',
-        'RepairProject','RepairGoal','TreeGoal','CleanUpGoal','CatapultOperations','CraftingStation',
+        'RepairProject','RepairGoal','LandscapeProject','LandscapeGoal','TreeGoal','CleanUpGoal','CleanUpGoalProvider',
+        'CatapultOperations','CraftingStation',
         'Workbench','Description','DicoAdjectif','Adjectif'})){
         foreach($cctor in $type.Methods.Where({$_.Name -eq '.cctor'})){
             $cctor.Body=[Mono.Cecil.Cil.MethodBody]::new($cctor)
@@ -46,19 +57,20 @@ try {
         LeaveOperation='Leave'; AssignToIdle='Reserve'; Cancel='Cancel'; Hire='Hire';
         get_Operator='Operator'; get_IsStillAlive='Alive'; ReadyToAssignGoals='Ready';
         GoalCounts='Count'; HasGoals='HasGoals'; HasUncommitedGoals='Uncommitted';
-        LogCount='Logs'; PrincipaleOf='Material'; get_recepteur='Bag'; IsEmpty='IsEmpty';
+        PrincipaleOf='Material'; get_recepteur='Bag'; IsEmpty='IsEmpty';
         IsForest='IsForest'; get_WaitingForLogs='Blocked'; get_HasSites='HasSites';
         get_Thought='ThoughtOf'; Editing='Editing'
         Holding='HasBolt'; get_QueueCount='Queue'; HasWorkFor='WorkLeft';
+        Free='HandsFree'; Delivery='Resupply'; GetInstruction='NativeJob'; get_PriorityBias='Bias'
         get_AutoStore='AutoStore'; ProductionToPickup='Pickup';
         get_gameObject='Location'; get_activeInHierarchy='Present'; get_faction='Team'
-        get_transform='TransformOf'; get_position='Position'; get_Balise='Beacon'; Near='Near'
+        get_transform='TransformOf'; get_position='Position'; get_Balise='Beacon'
         For='Database'; AvailableProjects='Available'; SortBy='Sort'; Accepts='Accepts'
     }
     $components=@{Project='ProjectAt';CatapultOperations='GunAt';CraftingStation='BenchAt';ForestZone='Zone'}
     $methods=@($plus.GetType('RtsMode').Methods.Where({$_.Name -in 'Rules','Enabled','General',
         'Real','Set','Direct','Ordered','ProfessionChanged','Unstaff','Release','Evaluate','Empty',
-        'CanPlant','DismissHarvest','AssignedTo','TypeOf','ForestWait','Status',
+        'CanPlant','DismissHarvest','AssignedTo','TypeOf','ForestWait','Status','MayResupply','NextInstruction','HasLogs',
         'AwaitingStorage','LeaveIdleStation','Finished','AllowedGeneral','Target','Rebind','Filter','Idle','Apply','AlreadyIn','Radius','Transfer','Exchange'}))
     $methods+=$game.GetType('Brix.Game.AI.Labor').Methods.Where({$_.Name -eq 'RefreshAvailableProjects'})
     foreach($method in $methods){

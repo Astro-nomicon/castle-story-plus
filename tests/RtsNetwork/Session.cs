@@ -19,6 +19,8 @@ namespace Brix.Engine { static class Neo {public static bool IsMultiplayer=true;
 namespace Brix.Game {
     class Faction : UnityEngine.Object {
         private int CSP_Rules=0;
+        public static int Read_CSP_Rules(Faction f){return f.CSP_Rules;}
+        public static void Write_CSP_Rules(Faction f,int rules){f.CSP_Rules=rules;}
         public int ID;
         public bool NetworkIsSpectator;
         public List<User> OwnerSyncList=new List<User>();

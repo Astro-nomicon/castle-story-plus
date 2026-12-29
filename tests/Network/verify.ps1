@@ -34,12 +34,14 @@ $gear=$gear.Replace('Tool tool','int tool').Replace('SaveKind(tool)','tool')
 $state=Section (Get-Content "$repo\src\BallistaRack.cs" -Raw) '    readonly BoltKind[] reserve' '    public void CyclePreference'
 @"
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.Networking;
 enum BoltKind {Empty,Wood,Iron}
 enum BoltHit {Pierce,Unit,Surface}
 class Depot {
+ public System.Collections.Generic.List<NetworkInstanceId> benchHands;
  public $shelf
  public uint syncVarDirtyBits;public int count;public BoltKind kind,filter;public bool manual,picked;public NetworkInstanceId hauler;
  public bool active=true,Reserved=true;
@@ -200,7 +202,30 @@ class State {
   Check(b.cargo==0 && b.carrier.Value==0 && b.shots[0]==null && b.shots[1]==null);
   Console.WriteLine("PASS publish cadence, coalesced deltas, repeated cargo, cancelled trips and gradual rotation");
  }
+ static void BenchTransfers(){
+  foreach(bool initial in new[]{true,false}){
+   var station=new Depot{count=1,kind=BoltKind.Wood,syncVarDirtyBits=1,
+     benchHands=new System.Collections.Generic.List<NetworkInstanceId>()};
+   var copy=new Depot();
+   for(int i=1;i<=100;i++)station.benchHands.Add(new NetworkInstanceId((uint)i));
+   for(int remaining=100;remaining>=0;remaining--){
+    var w=new NetworkWriter();
+    Check(station.OnSerialize(w,initial));
+    w.Write((byte)77);
+    var r=new NetworkReader(w.ToArray());
+    copy.OnDeserialize(r,initial);
+    Check(r.ReadByte()==77 && r.Position==r.Length && !copy.manual && !copy.picked && copy.OnShelf==1);
+    Check(copy.benchHands!=null && copy.benchHands.Count==remaining);
+    if(remaining>0){
+     Check(copy.benchHands[0].Value==101-remaining && copy.benchHands[remaining-1].Value==100);
+     station.benchHands.RemoveAt(0);
+    }
+   }
+  }
+  Console.WriteLine("PASS workbench snapshots, 100 concurrent carriers, individual releases and following payload");
+ }
  static void Main(){
+  BenchTransfers();
   GearAndStock();
   var a=new State();a.parent=a.cord=a.transform=a.fire=a;
   a.rotation=new Quaternion(1,0,0,0);a.localRotation=new Quaternion(0,0,1,0);

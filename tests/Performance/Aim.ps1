@@ -29,6 +29,7 @@ foreach ($side in 'Before','After') {
     $fire=Get-AimCode BallistaFire $side
     $code=(Get-AimPart $aim '    bool Enemy(' '    // Hover never')+
           (Get-AimPart $aim '    internal bool Resolve(' '    internal bool Tracking')+
+          (Get-AimPart $aim '    internal void AfterShot(' '    internal void Pick(')+
           (Get-AimPart $fire '    void OnDisable(' '    internal void SetString(')+
           (Get-AimPart $fire '    public static void EndPreview(' '    internal static Vector3 StartTip(').Replace('GetComponent<BallistaFire>()','GetComponent<'+$side+'>()')+
           (Get-AimPart $fire '    bool Solve(' '    void ShowPath(')+

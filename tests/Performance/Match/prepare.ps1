@@ -3,11 +3,13 @@ param(
     [string]$Baseline='release-1.2.0\base',
     [string]$Candidate='plus-test-1.2.7\base',
     [string]$Name='match-stage7',
-    [ValidateSet('1.2.0','1.2.2','1.2.7','1.2.8','1.2.9','1.2.11','1.2.12','1.3.0','1.4.0','1.4.2')][string]$BaselineVersion='1.2.0',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$BaselineVersion='1.2.0',
     [switch]$BaselineOnly,
     [switch]$Refresh,
     [switch]$Memory,
     [switch]$FrameCheck,
+    [switch]$WithTransport,
+    [switch]$Sections,
     [switch]$Heap,
     [switch]$Inventory,
     [switch]$Cycles,
@@ -15,7 +17,9 @@ param(
     [switch]$GroupSave,
     [switch]$Loopback,
     [switch]$Rts,
-    [switch]$MenuExit
+    [switch]$MenuExit,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$CandidateVersion,
+    [switch]$NatureOnly
 )
 # Create disposable, offline Windows player copies. Neither reference installation
 # nor the Steam installation receives the temporary DLL or the sandbox changes.
@@ -30,6 +34,15 @@ if($MenuExit){
     }
 }
 if($Inventory){$Heap=$true}
+if($WithTransport -and !$FrameCheck){throw 'Use -WithTransport with -FrameCheck'}
+if($Sections -and !$FrameCheck){throw 'Use -Sections with -FrameCheck'}
+if($NatureOnly -and (!$BaselineOnly -or !$PSBoundParameters.ContainsKey('Name') -or
+    $FrameCheck -or $Memory -or $Heap -or $Groups -or $Cycles -or $GroupSave -or $Rts -or $Loopback)){
+    throw 'Use -NatureOnly with -BaselineOnly and a separate -Name'
+}
+if($CandidateVersion -and (!($FrameCheck -or $Memory) -or !$PSBoundParameters.ContainsKey('BaselineVersion') -or !$PSBoundParameters.ContainsKey('Name'))){
+    throw 'Use -FrameCheck or -Memory with -Name <new lab> -BaselineVersion <version> -CandidateVersion <version>'
+}
 if($Rts -and $Loopback){throw 'Choose either RTS or Loopback'}
 if($Loopback -or $Rts){$GroupSave=$true}
 if($GroupSave){$Groups=$true}
@@ -65,6 +78,9 @@ if($Groups){
     $Baseline='plus-test-1.2.8\base'
     $Candidate='plus-test-1.2.9\base'
     $BaselineVersion='1.2.8'
+}elseif($CandidateVersion){
+    if(!$PSBoundParameters.ContainsKey('Baseline')){$Baseline="release-$BaselineVersion\base"}
+    if(!$PSBoundParameters.ContainsKey('Candidate')){$Candidate="release-$CandidateVersion\base"}
 }elseif($Memory -or $FrameCheck){
     if(!$PSBoundParameters.ContainsKey('Name')){$Name=if($Memory){'match-memory'}else{'match-capped'}}
     $Baseline='plus-test-1.2.7\base'
@@ -78,13 +94,21 @@ if(!$Refresh){
     New-Item -ItemType Directory -Path "$lab\results" | Out-Null
     Set-Content -LiteralPath "$lab\match.lab" -Value 'Plus offline benchmark'
     Set-Content -LiteralPath "$lab\results\baseline.txt" -Value $BaselineVersion -Encoding ascii
-    if($FrameCheck){Set-Content -LiteralPath "$lab\results\cap.txt" -Value 60 -Encoding ascii}
+    if($CandidateVersion){Set-Content -LiteralPath "$lab\results\candidate.txt" -Value $CandidateVersion -Encoding ascii}
+    if($BaselineOnly -and $FrameCheck){Set-Content -LiteralPath "$lab\results\single.txt" -Value 'A' -Encoding ascii}
+    if($FrameCheck -or ($CandidateVersion -and $Memory)){Set-Content -LiteralPath "$lab\results\cap.txt" -Value 60 -Encoding ascii}
+    if($CandidateVersion -and $Memory){Set-Content -LiteralPath "$lab\results\profile.txt" -Value "allocations" -Encoding ascii}
     if($Heap){Set-Content -LiteralPath "$lab\results\heap.txt" -Value $(if($Inventory){'inventory'}else{'heap'}) -Encoding ascii}
 }
 if((Get-Content -LiteralPath "$lab\match.lab") -ne 'Plus offline benchmark'){throw 'Invalid lab'}
-if([bool]$FrameCheck -ne (Test-Path "$lab\results\cap.txt")){throw 'Wrong lab mode'}
+$capped=$FrameCheck -or ($CandidateVersion -and $Memory)
+if($capped -ne (Test-Path "$lab\results\cap.txt") -or
+   ($CandidateVersion -and $Memory) -ne (Test-Path "$lab\results\profile.txt")){throw 'Wrong lab mode'}
 if([bool]$Heap -ne (Test-Path "$lab\results\heap.txt")){throw 'Wrong heap lab'}
 if((Test-Path "$lab\results\baseline.txt") -and (Get-Content "$lab\results\baseline.txt") -ne $BaselineVersion){throw 'Use a fresh lab to change baseline'}
+$candidateTag="$lab\results\candidate.txt"
+if([bool]$CandidateVersion -ne (Test-Path -LiteralPath $candidateTag) -or
+   ($CandidateVersion -and (Get-Content -LiteralPath $candidateTag) -ne $CandidateVersion)){throw 'Use a fresh lab to change candidate'}
 Add-Type -Path "$build\Mono.Cecil.dll"
 if($Heap -and ((Get-Content "$lab\results\heap.txt") -eq 'inventory') -ne [bool]$Inventory){throw 'Wrong heap mode'}
 if($Memory -or $Inventory){
@@ -135,12 +159,15 @@ foreach($side in 'A','B'){
     $source=if($side -eq 'A'){$Baseline}else{$Candidate}
     $source=Join-Path $build $source
     $installed=Get-Content -LiteralPath "$source\CastleStoryMods\dll\castle_story_plus\.csp.json" -Raw|ConvertFrom-Json
-    $expected=if($side -eq 'A'){$BaselineVersion}elseif($Cycles){'1.2.10'}elseif($Heap){'1.2.9'}elseif($Memory -or $FrameCheck){'1.2.8'}else{'1.2.7'}
+    $expected=if($side -eq 'A'){$BaselineVersion}elseif($CandidateVersion){$CandidateVersion}elseif($Cycles){'1.2.10'}elseif($Heap){'1.2.9'}elseif($Memory -or $FrameCheck){'1.2.8'}else{'1.2.7'}
     if($installed.disabled -or $installed.version -ne $expected){throw "Expected enabled $expected"}
     if(Get-Process 'Castle Story' -ErrorAction SilentlyContinue|Where-Object Path -eq "$root\Castle Story.exe"){throw 'Test copy is busy'}
     if(!(Test-Path -LiteralPath $root)){
         New-Item -ItemType Directory -Path "$root\Info\Saves","$root\Info\UserSettings","$root\Info\UGC" | Out-Null
-        Copy-Item -LiteralPath "$Game\Castle Story.exe","$Game\Castle Story_Data" -Destination $root -Recurse
+        Copy-Item -LiteralPath "$Game\Castle Story.exe" -Destination $root
+        New-Item -ItemType Directory -Path "$root\Castle Story_Data" | Out-Null
+        Get-ChildItem -LiteralPath "$Game\Castle Story_Data" | Where-Object Name -ne 'output_log.txt' |
+            Copy-Item -Destination "$root\Castle Story_Data" -Recurse
         foreach($dir in 'Checksum','Languages','Livre','Lua','Maps'){
             Copy-Item -LiteralPath "$Game\Info\$dir" -Destination "$root\Info" -Recurse
         }
@@ -161,13 +188,15 @@ foreach($side in 'A','B'){
     $refs='mscorlib','System','System.Core','UnityEngine','UnityEngine.Networking','Brix.Core','brix-common','Assembly-CSharp-firstpass','MoonSharp.Interpreter','Newtonsoft.Json' |
         ForEach-Object { "/r:$m\$_.dll" }
     if($Memory){$refs+='/define:MEMORY'}
-    if($FrameCheck -or $Heap){$refs+='/define:CAPPED'}
+    if($Sections){$refs+='/define:SECTIONS',"$PSScriptRoot\FrameSections.cs"}
+    if($WithTransport){$refs+='/define:CHECK_TRANSPORT','/define:RTS',"/r:$m\CastleStoryPlus.dll","$PSScriptRoot\..\..\Network\Loopback.cs"}
+    if($capped -or $Heap){$refs+='/define:CAPPED'}
     if($Heap){$refs+='/define:HEAP'}
     if($Inventory){
         Copy-Item "$source\Castle Story_Data\Managed\Brix.Core.dll" $m -Force
         $refs+='/define:INVENTORY'
     }
-    $script=if($GroupSave){'GroupSaveProbe.cs'}elseif($Groups){'GroupProbe.cs'}elseif($Cycles){'CycleProbe.cs'}else{'MatchProbe.cs'}
+    $script=if($NatureOnly){'NatureProbe.cs'}elseif($GroupSave){'GroupSaveProbe.cs'}elseif($Groups){'GroupProbe.cs'}elseif($Cycles){'CycleProbe.cs'}else{'MatchProbe.cs'}
     if($GroupSave){$refs+="/r:$m\UnityEngine.UI.dll"}
     if($Rts){$refs+='/define:RTS',"/r:$m\CastleStoryPlus.dll","$PSScriptRoot\..\..\Network\Loopback.cs"}
     if($MenuExit){$refs+='/define:MENU_EXIT'}
@@ -225,6 +254,12 @@ foreach($side in 'A','B'){
     if($Memory -or $Inventory){
         & "$build\Sites.exe" $m $(if($Inventory){'inventory'}else{'frames'})
         if($LASTEXITCODE){throw 'Memory profiler instrumentation failed'}
+    }
+    if($Sections){
+        & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo "/r:$build\Mono.Cecil.dll" "/out:$build\Sections.exe" "$PSScriptRoot\Sections.cs"
+        if($LASTEXITCODE){throw 'Section instrumenter compile failed'}
+        & "$build\Sections.exe" $m
+        if($LASTEXITCODE){throw 'Section instrumentation failed'}
     }
     if($MenuExit -and $localBuild){"$side local candidate $localBuild ready"}else{"$side $expected ready"}
 }

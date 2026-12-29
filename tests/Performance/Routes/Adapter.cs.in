@@ -1,7 +1,9 @@
 namespace /*SIDE*/ {
-    sealed class BoltSupply : WorldObject {
+    sealed partial class BoltSupply : WorldObject {
         /*CODE*/
         void Destroy(GameObject o){}
+        void ClearShipments(){}
+        void ResetPreview(){}
         void ReleaseManual(){throw new Exception("unexpected manual release");}
         Node ClearStock(Labor w, GameObject item, GameObject target=null){return new Node(id);}
         // The performance comparison runs with optional local logistics off.

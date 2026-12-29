@@ -60,7 +60,7 @@ function Get-TestSection([string]$text,[string]$start,[string]$end){
 $mode=Get-Content "$repo\src\RtsMode.cs" -Raw
 $groups=Get-Content "$repo\tests\Network\GroupSession.cs" -Raw
 $transport=Get-TestSection $groups 'namespace UnityEngine.Networking {' 'class UIGameSelector'
-$rules=(Get-TestSection $mode '    const BindingFlags Fields' '    static readonly FieldInfo duty')+
+$rules=(Get-TestSection $mode '    const BindingFlags Fields' '    static readonly Access<Labor,int> duty')+
     (Get-TestSection $mode '    internal static bool Valid(' '    static int Role(')+
     (Get-TestSection $mode '    internal static void Apply(' '        if(!NetworkServer.active || ((v^old)')+
     "}"+(Get-TestSection $mode '    internal const int Wait=' '    static int Reason(')

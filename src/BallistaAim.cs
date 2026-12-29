@@ -17,6 +17,7 @@ public sealed class BallistaAim : MonoBehaviour
 
 
     BallistaRack rack;
+    BallistaFire fire;
     BricktronDamageReceiver target;
     NetworkInstanceId targetId;
     Vector3 point;
@@ -42,9 +43,8 @@ public sealed class BallistaAim : MonoBehaviour
 
     void Start()
     {
-
-
         rack = GetComponent<BallistaRack>();
+        fire = GetComponent<BallistaFire>();
     }
 
     void ResetAim()
@@ -114,11 +114,27 @@ public sealed class BallistaAim : MonoBehaviour
         return distanceSquared >= 100f && distanceSquared <= 3600f;
     }
 
+    // Rank first, then trace only as far down the list as the first clear
+    // shot. An unobstructed group costs one trajectory test in any order.
+    struct Candidate : System.IComparable<Candidate>
+    {
+        internal int index;
+        internal float maxHP, distance;
+        internal Vector3 center;
+        public int CompareTo(Candidate other)
+        {
+            int order = other.maxHP.CompareTo(maxHP);
+            if (order == 0) order = distance.CompareTo(other.distance);
+            return order != 0 ? order : index.CompareTo(other.index);
+        }
+    }
+    readonly List<Candidate> candidates = new List<Candidate>();
+
     Vector3 FindTarget()
     {
-        float bestHp = 0, nearest = float.PositiveInfinity;
         target = null;
-        var best = Vector3.zero;
+        targetId = default(NetworkInstanceId);
+        candidates.Clear();
         var origin = transform.position;
         // Relations are sampled afresh on each scan. Adjacent units often
         // belong to the same faction, particularly during an invasion.
@@ -127,12 +143,10 @@ public sealed class BallistaAim : MonoBehaviour
         var units = UnitBars.Units;
         for (int i = 0; i < units.Count; ++i) {
             var hp = units[i] as BricktronDamageReceiver;
-            if (!hp) continue;
-            float health = hp.CurrentHP;
-            if (!(health > 0) || health < bestHp) continue;
+            if (!hp || !(hp.CurrentHP > 0)) continue;
             var position = hp.transform.position;
             float distance = DistanceSquared(position,origin);
-            if (!InRange(distance) || (health == bestHp && distance >= nearest)) continue;
+            if (!InRange(distance)) continue;
             var unit = hp.gameObject;
             if (!unit.activeInHierarchy || hp.IsInvincible) continue;
             if (!haveOwner) { owner=Faction.GetFaction(gameObject); haveOwner=true; }
@@ -142,13 +156,20 @@ public sealed class BallistaAim : MonoBehaviour
                 hostile = Affiliation.IsEnemy(owner,faction);
             }
             if (!hostile) continue;
-            target = hp;
-            best = position;
-            bestHp = health;
-            nearest = distance;
+            candidates.Add(new Candidate { index = i, center = position + Vector3.up,
+                maxHP = hp.MaxHP, distance = distance });
         }
         nextScan = Time.time + .25f;
-        return target ? best + Vector3.up : Vector3.zero;
+        if (candidates.Count > 1) candidates.Sort();
+        for (int i = 0; i < candidates.Count; ++i) {
+            var candidate = candidates[i];
+            var hp = (BricktronDamageReceiver)units[candidate.index];
+            if (!fire.CanHit(hp, candidate.center)) continue;
+            target = hp;
+            targetId = hp.netId;
+            return candidate.center;
+        }
+        return Vector3.zero;
     }
 
     // Terrain picking can return a block well behind the visible character.
@@ -267,16 +288,24 @@ public sealed class BallistaAim : MonoBehaviour
             bool ready = rack.Loaded != BoltKind.Empty && rack.Operations.Operator;
             bool rescan = Time.time >= nextScan || (ready && !wasReady);
             wasReady = ready;
-            if (!rescan) {
-                if (!target) return false;
-                if (Enemy(target)) {
-                    position = Center(target);
-                    if (InRange(DistanceSquared(position,transform.position))) {
-                        HasTarget = true;
-                        return true;
-                    }
+            // Rank by maximum HP only on acquisition. Track the same unit through
+            // reload and test its lane again as soon as the bolt is known.
+            if (Enemy(target) && target.netId == targetId) {
+                var center = Center(target);
+                if (InRange(DistanceSquared(center,transform.position)) &&
+                    (!ready || !rescan || fire.CanHit(target, center))) {
+                    if (rescan) nextScan = Time.time + .25f;
+                    position = center;
+                    HasTarget = true;
+                    return true;
                 }
             }
+            if (!ready) {
+                target = null;
+                targetId = default(NetworkInstanceId);
+                return false;
+            }
+            if (!target && targetId == default(NetworkInstanceId) && !rescan) return false;
             position = FindTarget();
             HasTarget = target;
             return HasTarget;
@@ -296,6 +325,14 @@ public sealed class BallistaAim : MonoBehaviour
     internal bool FixedPoint { get {return mode==Mode.Point;} }
     internal bool HasOrder { get {return mode!=Mode.Direct;} }
     internal bool Auto { get {return mode==Mode.Auto;} }
+    internal BricktronDamageReceiver AutoTarget { get {return target;} }
+    internal void Obstructed()
+    {
+        target = null;
+        targetId = default(NetworkInstanceId);
+        HasTarget = false;
+        nextScan = 0;
+    }
     internal bool Running { get {return running;} }
     void ClearPreview(){
         BallistaFire.EndPreview(GetComponent<Catapult>());

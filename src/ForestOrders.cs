@@ -98,14 +98,23 @@ public static class ForestOrders
         zone.Show(beacon);
     }
 
-    public static void Plan(TreeGoalProvider provider,HashSet<XYZ> positions)
+    // Null leaves the original tree search in charge. For planting, give
+    // Refresh its usual pooled set without scanning trees to discard them.
+    public static HashSet<XYZ> Plan(TreeGoalProvider provider)
     {
         var order=provider.GetComponentInParent<HarvestProject>();
-        if(!IsForest(order))return;
-        positions.Clear();
+        if(!IsForest(order))return null;
         var zone=order.GetComponent<ForestZone>();
         if(!zone || zone.Order!=order){OnChanged(order);zone=order.GetComponent<ForestZone>();}
-        zone.Fill(provider.Balise,positions);
+        HashSet<XYZ> positions;
+        Brix.Utils.CollectionPool.Request(out positions);
+        try{
+            zone.Fill(provider.Balise,positions);
+            return positions;
+        }catch{
+            Brix.Utils.CollectionPool.Dispose(positions);
+            throw;
+        }
     }
 
     internal static ForestZone Zone(TreeGoal goal)

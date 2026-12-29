@@ -4,6 +4,29 @@ using Mono.Cecil;
 using Mono.Cecil.Cil;
 
 public static class RtsModePatch {
+    // The runtime builds against the stock game, before our private save fields
+    // exist. Emit static, strongly typed accessors on the owner alongside them.
+    static void Accessors(FieldDefinition field) {
+        var owner=field.DeclaringType;
+        const MethodAttributes flags=MethodAttributes.Static|MethodAttributes.Public|MethodAttributes.HideBySig;
+        var read=new MethodDefinition("Read_"+field.Name,flags,field.FieldType);
+        var write=new MethodDefinition("Write_"+field.Name,flags,owner.Module.TypeSystem.Void);
+        read.Parameters.Add(new ParameterDefinition(owner));
+        write.Parameters.Add(new ParameterDefinition(owner));
+        write.Parameters.Add(new ParameterDefinition(field.FieldType));
+        owner.Methods.Add(read);
+        owner.Methods.Add(write);
+        var il=read.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld,field);
+        il.Emit(OpCodes.Ret);
+        il=write.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Stfld,field);
+        il.Emit(OpCodes.Ret);
+    }
+
     public static void Apply(ModuleDefinition game,ModuleDefinition src) {
         Func<string,TypeDefinition> type=name=>game.Types.Single(t=>t.Name==name);
         Func<string,string,MethodDefinition> method=(t,n)=>type(t).Methods.Single(m=>m.Name==n);
@@ -16,6 +39,7 @@ public static class RtsModePatch {
             var f=new FieldDefinition(n,FieldAttributes.Private,kind);
             if(persist)f.CustomAttributes.Add(new CustomAttribute(save));
             t.Fields.Add(f);
+            Accessors(f);
         };
         field(type("Faction"),"CSP_Rules",game.TypeSystem.Int32,true);
         field(labor,"CSP_Duty",game.TypeSystem.Int32,true);
@@ -38,6 +62,12 @@ public static class RtsModePatch {
         proc.Emit(OpCodes.Ldarg_1);
         proc.Emit(OpCodes.Call,hook("Filter"));
         proc.Emit(OpCodes.Ret);
+        // Only the autonomous scan reaches this callback. The candidate has
+        // passed VerifyWorkFor, but GetInstruction has not hired the worker yet.
+        proc=method("Labor","<SendProjectInstruction>m__18").Body.GetILProcessor();
+        var nextJob=Call(proc,"GetInstruction");
+        nextJob.OpCode=OpCodes.Call;
+        nextJob.Operand=hook("NextInstruction");
         proc=method("Labor","SendOrder").Body.GetILProcessor();
         var before=Call(proc,"get_OnPlayerOrder");
         proc.InsertBefore(before,Instruction.Create(OpCodes.Ldarg_0));

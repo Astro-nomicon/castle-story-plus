@@ -2,8 +2,20 @@ using System;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using System.Collections.Generic;
+using MoonSharp.Interpreter;
 
 public static class StoryProbe {
+    // The UI's private count request still uses the game's exact lists. All
+    // other scripts get the original MoonSharp conversion, including order.
+    public static DynValue CrewList(Script script,List<Brix.Lua.LuaDriver> workers,bool flag,CallbackArguments args){
+        if(args.Count!=0){
+            var mode=args[args.Count-1];
+            if(mode.Type==DataType.String && mode.String=="__csp_crew_count")
+                return DynValue.NewNumber(workers.Count);
+        }
+        return DynValue.FromObject(script,workers,flag);
+    }
+
     static Vector2[] taps;
     static Vector3[] verts, normals;
     static int[] indices;
@@ -13,6 +25,13 @@ public static class StoryProbe {
     static PointerEventData pointer;
     static bool inRaycast, inEffects;
     static int rayCalls, effectCalls, blurCalls, bridgeCalls, arrayHits;
+
+    public static void UploadNatureMesh(Mesh mesh,string pool) {
+        // MineralRegistry and BoulderRegistry reuse the LOD 0 render mesh
+        // for the collider of a partially mined resource, even on a cache hit.
+        if(pool=="Crystal L0" || pool=="Boulder L0") return;
+        mesh.UploadMeshData(true);
+    }
 
     public static Vector2[] Taps(int n) {
         blurCalls++;

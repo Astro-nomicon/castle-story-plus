@@ -35,6 +35,11 @@ foreach($id in $Order){
     $messages=Get-Content -LiteralPath "$root\$id.log" | Where-Object {$_ -like '*[[]Match[]]*'}
     $messages
     if(!($messages -match '\[Match\] PASS') -or ($messages -match '\[Match\] FAIL')){throw "Invalid run $id"}
+    if(Test-Path "$root\sections.txt"){
+        $trace="$root\sections.tsv"
+        if((Get-Item $trace).LastWriteTime -lt $started){throw "Invalid timing trace $id"}
+        foreach($file in 'sections.tsv','sections.txt'){Copy-Item -LiteralPath "$root\$file" -Destination "$lab\results\$id-$file"}
+    }
     if($heap){
         New-Item -ItemType Directory -Force -Path "$lab\logs" | Out-Null
         Copy-Item -LiteralPath "$root\$id.log" -Destination "$lab\logs\$id.log"
@@ -74,7 +79,8 @@ foreach($id in $Order){
 }
 if($heap){
     node "$PSScriptRoot\heap.js" "$lab\results"
-}elseif((Get-Content "$lab\results\baseline.txt" -ErrorAction SilentlyContinue) -eq '1.2.7' -and !(Test-Path "$lab\results\cap.txt")){
+}elseif((Test-Path "$lab\results\profile.txt") -or
+        ((Get-Content "$lab\results\baseline.txt" -ErrorAction SilentlyContinue) -eq '1.2.7' -and !(Test-Path "$lab\results\cap.txt"))){
     node "$PSScriptRoot\memory.js" "$lab\results"
 }else{
     node "$PSScriptRoot\summarize.js" "$lab\results"

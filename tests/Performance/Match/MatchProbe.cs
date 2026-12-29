@@ -172,6 +172,21 @@ public sealed class MatchProbe : MonoBehaviour {
         Log("boot " + SystemInfo.graphicsDeviceName + " " + SystemInfo.processorType);
         Application.runInBackground = true;
         yield return new WaitForSeconds(2);
+#if CHECK_TRANSPORT
+        var wire=new Loopback().Run();
+        while(true){
+            try{
+                if(!wire.MoveNext())break;
+            }catch(Exception e){
+                Log("FAIL transport "+e);
+                enabled=false;
+                Application.Quit();
+                yield break;
+            }
+            yield return null;
+        }
+        Log("UNet loopback OK");
+#endif
 #if HEAP
         Snapshot("menu");
 #endif
@@ -305,6 +320,9 @@ public sealed class MatchProbe : MonoBehaviour {
         previous = time;
         previousGC = gc;
         if (time-began < Timer.Frequency*10L) return;
+#if SECTIONS
+        FrameSections.Active=false;
+#endif
 #if MEMORY
         MatchMemory.Stop();
 #endif
@@ -340,6 +358,9 @@ public sealed class MatchProbe : MonoBehaviour {
             return;
         }
         Camera.onPostRender -= Rendered;
+#if SECTIONS
+        FrameSections.Save();
+#endif
 #if HEAP
         Snapshot("played");
         if(geometry!=null)CheckGeometry();
@@ -377,6 +398,9 @@ public sealed class MatchProbe : MonoBehaviour {
         MatchMemory.Start((next==3 ? 0 : 3)+round);
 #endif
         previousGC=GC.CollectionCount(0);
+#if SECTIONS
+        FrameSections.Begin(next==3?0:1);
+#endif
         began=previous=Timer.GetTimestamp();
     }
 }

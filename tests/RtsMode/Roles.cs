@@ -40,7 +40,21 @@ public static class Roles
     static IOperable<Labor> station;
     static Component assigned;
     static AutonomyStatus autonomy = AutonomyStatus.FreeAgent;
-    static int checks, logs, goals=1, queue=1;
+    static int checks, goals=1, queue=1;
+    static int teamReads, positionReads, materialReads;
+    static readonly Transform workerPosition=Empty<Transform>();
+    static readonly HashSet<CleanUpGoal> logGoals=new HashSet<CleanUpGoal>(new ByReference());
+    sealed class ByReference : IEqualityComparer<CleanUpGoal> {
+        public bool Equals(CleanUpGoal a,CleanUpGoal b) { return ReferenceEquals(a,b); }
+        public int GetHashCode(CleanUpGoal g) { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(g); }
+    }
+    static int logs {
+        get { return logGoals.Count; }
+        set {
+            logGoals.Clear();
+            for(int i=0;i<value;i++)logGoals.Add(Empty<CleanUpGoal>());
+        }
+    }
     static bool host=true, alive=true, holding, bolt, pending, editing, uncommitted, isWorker=true;
     static float clock=10;
     static bool waitingOutput;
@@ -50,17 +64,20 @@ public static class Roles
     static GameObject harvestPlace = Empty<GameObject>();
 
     public static bool Active() { return host; }
-    public static Transform TransformOf(Component obj) { return null; }
-    public static Vector3 Position(Transform tr) { return new Vector3(); }
+    public static Transform TransformOf(Component obj) { return Same(obj,w) ? workerPosition : null; }
+    public static Vector3 Position(Transform tr) {
+        if(!Same(tr,workerPosition))return new Vector3(41,0,0);
+        positionReads++;
+        return Vector3.zero;
+    }
     public static Brix.Legacy.Beacon Beacon(Project p) { return null; }
-    public static bool Near(Labor subject,Vector3 position) { return false; }
     public static ProjectDatabase Database(Faction faction) { return null; }
     public static void Available(ProjectDatabase db,Jobs list,Labor subject) {
         list.AddRange(new Jobs{build,repair,harvest,clean,bench,gun});
     }
     public static void Sort(Jobs list,Func<IOperable<Labor>,Labor,float> score,Labor subject) { }
     public static bool Worker(Labor subject) { return isWorker; }
-    public static Faction Team(object obj) { return team; }
+    public static Faction Team(object obj) { teamReads++;return team; }
     public static Labor[] Units() { return new []{w}; }
     public static bool Present(object obj) { return obj!=null; }
     public static bool Same(object a, object b) { return ReferenceEquals(a,b); }
@@ -91,17 +108,28 @@ public static class Roles
     public static int Count(Project p) { return goals; }
     public static bool HasGoals(Project p) { return goals>0; }
     public static bool Uncommitted(Project p) { return uncommitted; }
-    public static int Logs(HarvestProject p) { return logs; }
     public static bool IsForest(HarvestProject p) { return planting && Same(p,harvest); }
     public static ForestZone Zone(Component p) { return Same(p,harvest) ? zone : null; }
     public static bool Blocked(ForestZone z) { return logs>0; }
     public static bool HasSites(ForestZone z) { return goals>0; }
     public static bool Editing(Project p) { return editing; }
     public static Thought ThoughtOf(Labor subject) { return null; }
-    public static Ressource Material(GameObject obj) { return new WoodBlock(); }
+    public static Ressource Material(GameObject obj) { materialReads++;return new WoodBlock(); }
     public static Recepteur Bag(object obj) { return null; }
     public static bool IsEmpty(Recepteur obj) { return !holding; }
     public static bool HasBolt(Labor subject) { return bolt; }
+    static ProjectPriority.Bias priority;
+    static bool hasSupply, nativeJob;
+    public static bool HandsFree(Labor subject) { return isWorker && station==null && !holding && !bolt; }
+    public static ProjectPriority.Bias Bias(IOperable<Labor> job) { return priority; }
+    public static OrderPackage<Labor> Resupply(Labor subject,bool lowOnly) {
+        if(!lowOnly)throw new Exception("ordinary errand promoted");
+        return hasSupply ? OrderPackage<Labor>.Empty : null;
+    }
+    public static Motus.Behavior.Node NativeJob(IOperable<Labor> job,Labor subject,Var<OrderPackage<Labor>> output) {
+        nativeJob=true;
+        return null;
+    }
     public static int Queue(CraftingStation s) { return queue; }
     public static bool WorkLeft(CraftingStation s,Labor subject) { return pending; }
     public static bool AutoStore(CraftingStation s) { return true; }
@@ -203,6 +231,63 @@ public static class Roles
         project=idle;
         planting=false;
     }
+    // Invoke the patched callback itself, after its normal eligibility scan.
+    // The local route fixture separately exercises both route implementations.
+    static bool Supplies(IOperable<Labor> job) {
+        nativeJob=false;
+        var result=Empty<Var<OrderPackage<Labor>>>();
+        typeof(Labor).GetField("_projectInstruction",Flags).SetValue(w,result);
+        typeof(Labor).GetMethod("<SendProjectInstruction>m__18",BindingFlags.Static|BindingFlags.NonPublic)
+            .Invoke(null,new object[]{w,job});
+        bool supply=Same(result.Get(),OrderPackage<Labor>.Empty);
+        Check(nativeJob!=supply,"exactly one job selected");
+        return supply;
+    }
+    static void CheckResupply() {
+        var racks=(List<BallistaRack>)typeof(BallistaRack).GetField("All",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null);
+        var q=new Queue<IOrderPackage>();
+        orders.SetValue(w,q);
+        hasSupply=true;
+        w.Activity=Activity.Idle;
+        Check(!Supplies(bench),"no gun");
+        racks.Add(Empty<BallistaRack>());
+        Check(Supplies(bench) && Supplies(clean),"free worker can resupply before taking a new job");
+        Check(!Supplies(gun) && !Supplies(idle),"operator and idle logistics retain their own paths");
+        foreach(var bias in new[]{ProjectPriority.Bias.Medium,ProjectPriority.Bias.High,ProjectPriority.Bias.Locked}){
+            priority=bias;
+            Check(!Supplies(clean),"explicit project priority "+bias);
+        }
+        priority=ProjectPriority.Bias.Low;
+        hasSupply=false;
+        Check(!Supplies(bench),"native job if route unavailable");
+        hasSupply=true;
+        host=false;
+        Check(!Supplies(bench),"client never decides");
+        host=true;
+        q.Enqueue(null); Check(!Supplies(bench),"preserve queued orders"); q.Clear();
+        w.Activity=Activity.Working; Check(!Supplies(bench),"active work");
+        w.Activity=Activity.Fighting; Check(!Supplies(bench),"combat");
+        w.Activity=Activity.Idle;
+        w.PendingTask=Empty<Task>(); Check(!Supplies(bench),"pending work"); w.PendingTask=null;
+        station=bench; Check(!Supplies(clean),"working station"); station=null;
+        project=build; Check(!Supplies(clean),"existing project"); project=idle;
+        holding=true; Check(!Supplies(bench),"hands occupied"); holding=false;
+        bolt=true; Check(!Supplies(bench),"already carrying a bolt"); bolt=false;
+        autonomy=AutonomyStatus.LockedToOperable;
+        Check(!Supplies(bench),"native manual lock");
+        autonomy=AutonomyStatus.FreeAgent;
+        SetRules(1);
+        Check(Supplies(clean),"RTS general labor");
+        RtsMode.Direct(w);
+        Check(!Supplies(clean),"RTS manual wait");
+        Assign(build);
+        project=idle;
+        autonomy=AutonomyStatus.FreeAgent;
+        Check(!Supplies(clean),"temporary loss of assigned RTS project");
+        RtsMode.Ordered(w,AutonomyStatus.FreeAgent);
+        SetRules(0);
+        racks.Clear();
+    }
     static void CheckTransfers() {
         var q = new Queue<IOrderPackage>();
         orders.SetValue(w,q);
@@ -233,14 +318,79 @@ public static class Roles
         try { Run(); return 0; }
         catch (Exception ex) { Console.WriteLine("After {0} checks: {1}",checks,ex); return 1; }
     }
+    static void CheckGoalFilter(){
+        var landscape=Empty<LandscapeProject>();
+        var goal=Empty<LandscapeGoal>();
+        var pickup=Empty<CleanUpGoal>();
+        var fix=Empty<RepairGoal>();
+        teamReads=0;
+        bool ok=true;
+        for(int i=0;i<10000;i++)
+            ok &= RtsMode.Evaluate(landscape,goal,w) && RtsMode.Evaluate(clean,pickup,w) && RtsMode.Evaluate(repair,fix,w);
+        Check(ok && teamReads==0,"unaffected goals should bypass the faction lookup, reads "+teamReads);
+    }
+    // Measure the compiled hot path, including any boxing inside reflection.
+    // Warm up outside the sample. No timing threshold on a shared test PC.
+    static int Query(Labor[] workers,TreeGoal tree,int rounds) {
+        int hits=0;
+        for(int round=0;round<rounds;round++)foreach(var worker in workers){
+            if(RtsMode.Evaluate(harvest,tree,worker))hits++;
+            if(RtsMode.General(worker))hits++;
+            hits+=RtsMode.Radius(worker);
+        }
+        return hits;
+    }
+    static void CheckPolling(){
+        var workers=new Labor[100];
+        var tree=Empty<TreeGoal>();
+        for(int i=0;i<workers.Length;i++){
+            workers[i]=Empty<Labor>();
+            // Same fields as those restored by the game's deserializer.
+            if(i%2==0){
+                duty.SetValue(workers[i],2);
+                post.SetValue(workers[i],harvestPlace);
+            }
+        }
+        foreach(int flags in new[]{0,67}){
+            SetRules(flags);
+            Query(workers,tree,10);
+            var time=System.Diagnostics.Stopwatch.StartNew();
+            long before=GC.GetAllocatedBytesForCurrentThread();
+            int calls=Query(workers,tree,1000);
+            long bytes=GC.GetAllocatedBytesForCurrentThread()-before;
+            time.Stop();
+            Console.WriteLine("100 workers x 1000 queries, flags={0} bytes={1} ms={2}",flags,bytes,time.ElapsedMilliseconds);
+            Check(calls==(flags==0?2:41)*100000,"assignment and radius after rules change");
+            Check(bytes==0,"per-worker allocations during RTS polling");
+        }
+        SetRules(0);
+    }
     static void Run() {
+        var provider=Empty<CleanUpGoalProvider>();
+        typeof(HarvestProject).GetField("CleanUpGoals",Flags).SetValue(harvest,provider);
+        typeof(CleanUpGoalProvider).GetField("goals",Flags).SetValue(provider,logGoals);
+        CheckPolling();
+        CheckGoalFilter();
+        Check(RtsMode.Evaluate(repair,Empty<BuildGoal>(),w),"normal repair project can build");
         Check(!RtsMode.Enabled(w) && Filter().Count==7,"vanilla filter");
         Check(NativeFilter().Count==7,"native free agent baseline");
+        bolt=true;
+        Check(NativeFilter().Count==0,"manual bolt waits for a destination in normal play");
+        bolt=false;
+        CheckResupply();
         SetRules(2 | (4<<4));
         Check(!RtsMode.Enabled(w) && RtsMode.Radius(w)==40 && NativeFilter().Count==1,
               "radius works independently of RTS");
+        teamReads=positionReads=0;
+        Check(Filter().Count==1 && teamReads==1 && positionReads==1,"one radius and position per project list");
+        SetRules(2 | (5<<4));
+        Check(Filter().Count==7,"all projects within expanded radius");
         SetRules(1);
+        CheckGoalFilter();
         Role(0,"new worker");
+        bolt=true;
+        Check(NativeFilter().Count==0,"manual bolt waits for a destination in RTS");
+        bolt=false;
         var open=Filter();
         Check(open.Count==4 && open.Contains(idle) && open.Contains(clean) && open.Contains(bench)
             && open.Contains(repair),"general labor whitelist");
@@ -249,13 +399,21 @@ public static class Roles
               "suppress wandering but keep sitting and unloading");
         Check(!RtsMode.Evaluate(repair,Empty<BuildGoal>(),w),"repair is not automatic construction");
         Check(RtsMode.Evaluate(repair,Empty<RepairGoal>(),w),"repair goal");
+        logs=100;
+        materialReads=0;
+        Check(Filter().Contains(harvest) && materialReads==1,"first available log qualifies a harvest project");
         logs=1;
-        Check(Filter().Contains(harvest),"collect logs");
         Check(RtsMode.Evaluate(harvest,Empty<CleanUpGoal>(),w),"general labor collects logs");
         Check(!RtsMode.Evaluate(harvest,Empty<TreeGoal>(),w),"general labor does not fell trees");
         Assign(harvest);
         Check(!RtsMode.Evaluate(harvest,Empty<CleanUpGoal>(),w),"woodcutter skips logs");
         Check(RtsMode.Evaluate(harvest,Empty<TreeGoal>(),w),"woodcutter can fell trees");
+        goals=2;
+        materialReads=0;
+        WaitForWork();
+        Check(materialReads==0,"too few cleanup goals to finish the order");
+        Role(2,"keep woodcutter while trees remain");
+        goals=1;
         WaitForWork();
         Role(0,"logging complete with loose logs left");
         CheckPlanting();

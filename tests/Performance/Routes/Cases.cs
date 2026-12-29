@@ -52,6 +52,7 @@ class BallistaRack:WorldObject {
     }
     public BoltKind ReturnKind,Preferred;
     public int FreeSlots;
+    public int Count {get{return 6-FreeSlots;}}
     public override T GetComponent<T>(){Meter.components++;return ops as T;}
     public static BallistaRack Gun(BoltKind k,float x,bool full=false,bool swap=true) {
         var g=new BallistaRack{id=All.Count,Preferred=k,FreeSlots=full?0:1};

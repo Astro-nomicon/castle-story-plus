@@ -146,6 +146,9 @@ public static class UnitBars {
     public static void Tick() {
         if(frame==Time.frameCount) return;
         frame=Time.frameCount;
+#if CSP_FRAME_DIAGNOSTICS
+        if(units.Count!=0) FrameWatch.Sample(frame,Time.realtimeSinceStartup,GC.CollectionCount(0),units.Count);
+#endif
         Bars();
         RtsNetwork.Tick();
         GroupLabels.EnsureOrders();
@@ -210,4 +213,61 @@ public static class UnitBars {
         }
     }
 }
+
+#if CSP_FRAME_DIAGNOSTICS
+// Measured regions are only part of the frame. Include multiple physics
+// steps in one sample. Never infer GPU time from the unmeasured remainder.
+public static class PlusFrameTimings {
+    internal static long game,network;
+    public static long Start(){return System.Diagnostics.Stopwatch.GetTimestamp();}
+    public static void Stop(long stamp,bool net){
+        long ticks=Start()-stamp;
+        if(net)network+=ticks;
+        else game+=ticks;
+    }
+    internal static long Ms(long ticks){return ticks*1000/System.Diagnostics.Stopwatch.Frequency;}
+}
+
+// Test packages only. Sample once per rendered frame. Never force a GC
+// or emit a message per frame, even during a prolonged slowdown.
+static class FrameWatch {
+    static int previousFrame=-1,previousGC,slow,withGC,collections;
+    static float previous,until,worst;
+    static float worstOther;
+    static long game,network;
+    internal static void Sample(int frame,float now,int gc,int units) {
+        bool continuous=previousFrame>=0 && frame==previousFrame+1 && now>=previous;
+        if(continuous) {
+            float elapsed=now-previous;
+            if(gc>previousGC)collections+=gc-previousGC;
+            if(elapsed>=.080f) {
+                slow++;
+                if(gc>previousGC)withGC++;
+                else if(elapsed>worstOther){
+                    worstOther=elapsed;
+                    game=PlusFrameTimings.game;
+                    network=PlusFrameTimings.network;
+                }
+                if(elapsed>worst)worst=elapsed;
+            }
+        }
+        if(!continuous || now>=until) {
+            if(continuous && slow>0)
+                Debug.Log("[PlusFrame] t="+(int)now+" slow80="+slow+" worstMs="+(int)(worst*1000f+.5f)+
+                    " slowWithGC="+withGC+" gc="+collections+" units="+units+
+                    " nonGcWorstMs="+(int)(worstOther*1000f+.5f)+" gameMs="+PlusFrameTimings.Ms(game)+
+                    " unetMs="+PlusFrameTimings.Ms(network)+" monoMiB="+(System.GC.GetTotalMemory(false)>>20));
+            until=now+10f;
+            worst=0f;
+            worstOther=0f;
+            game=network=0;
+            slow=withGC=collections=0;
+        }
+        previousFrame=frame;
+        PlusFrameTimings.game=PlusFrameTimings.network=0;
+        previous=now;
+        previousGC=gc;
+    }
+}
+#endif
 

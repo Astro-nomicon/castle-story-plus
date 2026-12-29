@@ -36,6 +36,8 @@ public class BoltSupply {
     void Lock(){changes++;}
     void Changed(){changes++;}
     void Destroy(Interaction value){}
+    void ClearShipments(){}
+    void ResetPreview(){}
     $held
     $release
     $disabled

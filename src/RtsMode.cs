@@ -13,11 +13,21 @@ using UnityEngine.Networking;
 // belong to the same pooled components as their native save-game records.
 public static class RtsMode {
     const BindingFlags Fields=BindingFlags.Instance|BindingFlags.NonPublic;
-    static readonly FieldInfo rules=typeof(Faction).GetField("CSP_Rules",Fields);
-    static readonly FieldInfo duty=typeof(Labor).GetField("CSP_Duty",Fields);
-    static readonly FieldInfo post=typeof(Labor).GetField("CSP_Post",Fields);
-    static readonly FieldInfo emptySince=typeof(Labor).GetField("CSP_EmptySince",Fields);
-    static readonly FieldInfo error=typeof(Labor).GetField("CSP_Reason",Fields);
+    // Bind once. Reads go straight to the current component, including after
+    // loading a save or recycling a worker. No boxing on each AI query.
+    sealed class Access<T,V> {
+        public readonly Func<T,V> Read;
+        public readonly Action<T,V> Write;
+        public Access(string name){
+            Read=(Func<T,V>)Delegate.CreateDelegate(typeof(Func<T,V>),typeof(T).GetMethod("Read_"+name));
+            Write=(Action<T,V>)Delegate.CreateDelegate(typeof(Action<T,V>),typeof(T).GetMethod("Write_"+name));
+        }
+    }
+    static readonly Access<Faction,int> rules=new Access<Faction,int>("CSP_Rules");
+    static readonly Access<Labor,int> duty=new Access<Labor,int>("CSP_Duty");
+    static readonly Access<Labor,GameObject> post=new Access<Labor,GameObject>("CSP_Post");
+    static readonly Access<Labor,float> emptySince=new Access<Labor,float>("CSP_EmptySince");
+    static readonly Access<Labor,int> error=new Access<Labor,int>("CSP_Reason");
     static readonly FieldInfo logs=typeof(HarvestProject).GetField("CleanUpGoals",Fields);
     const int Free=0, Manual=1, Assigned=2;
 
@@ -31,29 +41,29 @@ public static class RtsMode {
         get { var user=User.LocalUser;return user && user.faction && !user.faction.NetworkIsSpectator ? user.faction : null; }
     }
     internal static int Rules(Faction f) {
-        if(!f || rules==null)return 0;
-        int v=(int)rules.GetValue(f) & ~12;
+        if(!f)return 0;
+        int v=rules.Read(f) & ~12;
         return Valid(v)?v:0;
     }
     static Faction Team(Labor w) {return w && w.affiliation ? w.affiliation.faction : null;}
     public static bool Enabled(Labor w) {return (Rules(Team(w))&1)!=0;}
     public static int Radius(Labor w) {return Range(Rules(Team(w)));}
     public static bool LocalEnabled(){return (Rules(Local)&1)!=0;}
-    static int Role(Labor w){return (int)duty.GetValue(w);}
+    static int Role(Labor w){return duty.Read(w);}
     static bool Worker(Labor w){return w && w.Profession!=null && w.Profession.IsWorker();}
     public static bool General(Labor w){return !Enabled(w) || (Worker(w) && Role(w)==Free);}
     static bool Real(Project p){return p && !(p is IdleProject) && p.IsStillAlive;}
     static void Set(Labor w,int role,Component where){
-        duty.SetValue(w,role);
-        post.SetValue(w,where ? where.gameObject : null);
-        emptySince.SetValue(w,0f);
-        error.SetValue(w,0);
+        duty.Write(w,role);
+        post.Write(w,where ? where.gameObject : null);
+        emptySince.Write(w,0f);
+        error.Write(w,0);
     }
 
     internal static void Apply(Faction f,int v){
         if(!f || !Valid(v))return;
         int old=Rules(f);
-        rules.SetValue(f,v);
+        rules.Write(f,v);
         if(!NetworkServer.active || ((v^old)&1)==0)return;
         // Switching the policy leaves existing explicit assignments in place.
         foreach(var w in UnityEngine.Object.FindObjectsOfType<Labor>()){
@@ -153,18 +163,20 @@ public static class RtsMode {
 
     // Exclude the logs from the lumberjack's remaining workload, but leave
     // individual trees, ore, plants and all other harvest goals with the crew.
-    static int LogCount(HarvestProject p) {
+    static bool HasLogs(HarvestProject p,int needed) {
+        if(needed<=0)return true;
         var provider=logs.GetValue(p) as CleanUpGoalProvider;
-        if(!provider)return 0;
-        int count=0;
-        foreach(var goal in provider.Goals())
-            if(goal && Apparence.PrincipaleOf(goal.gameObject) is WoodBlock)count++;
-        return count;
+        if(!provider)return false;
+        var goals=provider.Goals();
+        if(goals.Count<needed)return false;
+        foreach(var goal in goals)
+            if(goal && Apparence.PrincipaleOf(goal.gameObject) is WoodBlock && --needed==0)return true;
+        return false;
     }
     // Check the saved assignment as well as native crew membership. A general
     // worker temporarily joins the same project to clear fallen logs.
     static bool AssignedTo(Labor w,Project p){
-        return Role(w)==Assigned && (post.GetValue(w) as GameObject)==p.gameObject;
+        return Role(w)==Assigned && post.Read(w)==p.gameObject;
     }
     public static bool CanPlant(Labor w,HarvestProject order){
         return w && order && w.Project==order && (!Enabled(w) || AssignedTo(w,order));
@@ -179,15 +191,14 @@ public static class RtsMode {
         if(w.Autonomy==AutonomyStatus.LockedToOperable)w.Autonomy=AutonomyStatus.FreeAgent;
     }
     public static bool Evaluate(Project p,Goal g,Labor w){
+        // The native selector asks about every goal, even with RTS off.
+        // Only harvest goals and blueprints on repair orders need a role check.
+        bool harvest=p is HarvestProject;
+        if(!harvest && !(p is RepairProject && g is BuildGoal))return true;
         if(!g || !Enabled(w))return true;
-        if(p is HarvestProject){
-            bool log=g is CleanUpGoal && Apparence.PrincipaleOf(g.gameObject) is WoodBlock;
-            return log ? Role(w)==Free : AssignedTo(w,p);
-        }
-        // A repair beacon can also list unrelated construction blueprints.
-        // Only a player-assigned repairer may build those.
-        if(p is RepairProject && Role(w)==Free && g is BuildGoal)return false;
-        return true;
+        if(!harvest)return Role(w)!=Free;
+        bool log=g is CleanUpGoal && Apparence.PrincipaleOf(g.gameObject) is WoodBlock;
+        return log ? Role(w)==Free : AssignedTo(w,p);
     }
     static bool Empty(Project p) {
         if(!p.ReadyToAssignGoals() || p.HasUncommitedGoals())return false;
@@ -196,7 +207,7 @@ public static class RtsMode {
         // list can also mean a blocked trunk, a pending stump removal or a
         // continuous order waiting for a tree to be cut.
         if(harvest && ForestOrders.IsForest(harvest))return false;
-        return harvest ? p.GoalCounts()<=LogCount(harvest) : !p.HasGoals();
+        return harvest ? HasLogs(harvest,p.GoalCounts()) : !p.HasGoals();
     }
     // HasWorkFor can be false while a finished item has no reachable storage.
     // Bolts have a separate output buffer serviced by general workers.
@@ -209,22 +220,22 @@ public static class RtsMode {
         var station=target as CraftingStation;
         bool empty=p ? Empty(p) : station && station.QueueCount==0 && !station.HasWorkFor(w) && !AwaitingStorage(station);
         if(!empty || !w.recepteur.IsEmpty() || BoltSupply.Holding(w)) {
-            emptySince.SetValue(w,0f);
+            emptySince.Write(w,0f);
             return false;
         }
         // Providers can briefly be empty while the next quarry layer or
         // tunnel section is generated. Never release a whole crew on one poll.
-        float since=(float)emptySince.GetValue(w);
-        if(since<=0){emptySince.SetValue(w,Time.time);return false;}
+        float since=emptySince.Read(w);
+        if(since<=0){emptySince.Write(w,Time.time);return false;}
         return Time.time-since>=2f;
     }
     internal static bool AllowedGeneral(Project p) {
         if(p is CleanupProject || p is RepairProject)return true;
         var hp=p as HarvestProject;
-        return hp && LogCount(hp)>0;
+        return hp && HasLogs(hp,1);
     }
     static Component Target(Labor w){
-        GameObject go=post.GetValue(w) as GameObject;
+        GameObject go=post.Read(w);
         if(!go || !go.activeInHierarchy)return null;
         var p=go.GetComponent<Project>();
         if(Real(p))return p;
@@ -250,6 +261,9 @@ public static class RtsMode {
     // Intersect the actual native candidate list, including its current job
     // and IdleProject entries. Explicit orders and combat have their own paths.
     public static void Filter(Labor w,List<IOperable<Labor>> work) {
+        // A hand-picked bolt is not present in the vanilla inventory. Do not
+        // let a new autonomous job turn it into an unrelated load between clicks.
+        if(BoltSupply.Holding(w)){work.Clear();return;}
         int settings=Rules(Team(w));
         bool rts=(settings&1)!=0;
         if((settings&3)==0 || !Worker(w))return;
@@ -279,13 +293,15 @@ public static class RtsMode {
         }
         if(rts && Real(w.Project) && (!AllowedGeneral(w.Project) ||
             (w.Project.ReadyToAssignGoals() && !w.Project.HasGoals())))w.AssignToIdle();
+        int radius=auto ? Range(settings) : 0;
+        var origin=radius>0 ? w.transform.position : Vector3.zero;
         for(int i=work.Count-1;i>=0;i--){
             var job=work[i];
             if(job is IdleProject)continue;
             var obj=job as Component;
             var p=job as Project;
-            if(!obj || (rts && !(job is CraftingStation) && !AllowedGeneral(job as Project)) ||
-               (auto && (settings&2)!=0 && !RtsLogistics.Near(w,p && p.Balise ? p.Balise.transform.position : obj.transform.position)))
+            if(!obj || (rts && !(job is CraftingStation) && !AllowedGeneral(p)) ||
+               (radius>0 && !RtsLogistics.Within(origin,p && p.Balise ? p.Balise.transform.position : obj.transform.position,radius)))
                 work.RemoveAt(i);
         }
     }
@@ -300,6 +316,25 @@ public static class RtsMode {
         var station=w.Operable as CraftingStation;
         if(station && General(w) && w.recepteur.IsEmpty() && !BoltSupply.Holding(w) && !station.HasWorkFor(w))
             w.LeaveOperation();
+    }
+    internal static bool MayResupply(Labor w){
+        return NetworkServer.active && BallistaCrew.Free(w) && General(w) && !Real(w.Project) &&
+            w.Autonomy.TakeOrdersFromAnyOperable && w.Autonomy.TakeOrdersFromIdleProject;
+    }
+    // Let a low rack compete for a new worker. A station's native bias is
+    // always High, unlike the priority chosen by the player on project flags.
+    public static Motus.Behavior.Node NextInstruction(IOperable<Labor> job,Labor w,Var<OrderPackage<Labor>> output){
+        if(BallistaRack.All.Count!=0 && (job is CraftingStation || Real(job as Project) &&
+           job.PriorityBias==ProjectPriority.Bias.Low) && MayResupply(w) &&
+           (w.Activity==Activity.Idle || w.Activity==Activity.Chilling) && w.PendingTask==null &&
+           ((Queue<IOrderPackage>)queue.GetValue(w)).Count==0){
+            var order=BoltSupply.Delivery(w,true);
+            if(order!=null){
+                output.Set(order);
+                return Motus.Behavior.Node.Empty;
+            }
+        }
+        return job.GetInstruction(w,output);
     }
     public static OrderPackage<Labor> Errand(Labor w){
         if(Enabled(w)){
@@ -362,10 +397,10 @@ public static class RtsMode {
     public static void Detect(AIError problem,Labor w){
         if(problem==null || !Enabled(w) || Role(w)!=Assigned)return;
         int code=Reason(problem.thought);
-        if(code!=0)error.SetValue(w,code);
+        if(code!=0)error.Write(w,code);
     }
     public static void ClearError(Labor w){
-        if(Enabled(w))error.SetValue(w,0);
+        if(Enabled(w))error.Write(w,0);
     }
     static int TypeOf(Project p,Labor w){
         if(p is BuildProject)return Build;
@@ -384,7 +419,7 @@ public static class RtsMode {
         if(!project.ReadyToAssignGoals())return Editing;
         var zone=project.GetComponent<ForestZone>();
         if(!zone)return 0;
-        if(zone.WaitingForLogs && project.GoalCounts()<=LogCount(project))return NeedLogs;
+        if(zone.WaitingForLogs && HasLogs(project,project.GoalCounts()))return NeedLogs;
         return !zone.HasSites ? NeedSite : 0;
     }
     // A small code rather than a translated string crosses the network.
@@ -415,7 +450,7 @@ public static class RtsMode {
         else if(reason==0 && active)reason=w.recepteur.IsEmpty() && !BoltSupply.Holding(w) ? Working : Deliver;
         else if(reason==0 && job!=Wait && job!=GeneralJob){
             reason=Reason(w.Thought);
-            if(reason==0)reason=(int)error.GetValue(w);
+            if(reason==0)reason=error.Read(w);
             if(reason==0 && station)reason=AwaitingStorage(station) ? NoSpace : station.QueueCount==0 ? NoOrders :
                 station.CurrentRecipe!=null && !station.CurrentRecipe.NeedsWork ? Processing : NeedStock;
             else if(reason==0 && gun)reason=NeedOrder;

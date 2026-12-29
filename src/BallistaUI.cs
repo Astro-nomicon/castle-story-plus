@@ -94,7 +94,7 @@ public sealed class BallistaUI : MonoBehaviour
             var state=Mode(aim)+(aim.HasTarget?"":Text(" · нет цели"," · no target"));
             menu.titre=state;
             items.Clear();
-            items.Add(ActionButton("Auto",IconKey.FromString("CSP_Auto"),Text("Авто","Automatic"),state+"\n"+Text("Цель с наибольшим HP","Highest HP target"),()=>net.Order(BallistaOrder.Auto)));
+            items.Add(ActionButton("Auto",IconKey.FromString("CSP_Auto"),Text("Авто","Automatic"),state+"\n"+Text("Приоритет по макс. HP","Highest max HP first"),()=>net.Order(BallistaOrder.Auto)));
             items.Add(ActionButton("Manual",IconKeys._UI_Target,Text("Точка или враг","Point or enemy"),Text("Обстрел · 10–60 · затем Пуск","Repeat fire · 10–60 · then Start"),aim.Pick));
             items.Add(ActionButton("Start",IconKeys._UI_Play,Text("Пуск","Start"),string.Empty,delegate{
                 if(!aim.HasOrder)aim.Pick();else net.Order(BallistaOrder.Begin);
@@ -171,7 +171,6 @@ public sealed class BallistaUI : MonoBehaviour
         if (recipe==null || (recipe!=BoltSupply.wood && recipe!=BoltSupply.iron)) return;
         var mount=recipe==BoltSupply.wood ? bow : crossbow;
         if (!mount || !mount.activeSelf) return;
-        if(BoltSupply.Blocked(display)){mount.SetActive(false);return;}
         var rack=Factory.Peek(new Factory.AssetKey("ObjetsDynamiques","CSP_Ballista")).GetComponent<BallistaRack>();
         var ui=display.GetComponent<BallistaUI>() ?? display.gameObject.AddComponent<BallistaUI>();
         var mesh=rack.variants[recipe==BoltSupply.wood ? 0 : 1];

@@ -107,15 +107,22 @@ internal static class ForestOrderPatch
         il.InsertAfter(radius.Next,il.Create(OpCodes.Call,hook("CleanupRadius")));
 
         var refresh=provider.Methods.Single(m=>m.Name=="Refresh");
+        var plan=hook("Plan");
+        first=refresh.Body.Instructions[0];
         var save=refresh.Body.Instructions.First(i=>i.OpCode==OpCodes.Stloc_0);
-        if(refresh.Body.Variables[0].VariableType.FullName!=hook("Plan").Parameters[1].ParameterType.FullName ||
+        if(first.OpCode!=OpCodes.Ldarg_0 || first.Next.Next.Next!=save ||
+           ((MethodReference)first.Next.Operand).Name!="GetRegisteredTreesAroundBalise" ||
+           refresh.Body.Variables[0].VariableType.FullName!=plan.ReturnType.FullName ||
            ((MethodReference)save.Previous.Operand).Name!="ToPooledHashSet")
             throw new InvalidDataException("Tree goal positions");
-        first=save.Next;
+        // Both paths share the native goal delta, pool release and timer.
+        // Branch directly to the store, past the guard for standing trees.
         il=refresh.Body.GetILProcessor();
         il.InsertBefore(first,il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first,il.Create(OpCodes.Ldloc_0));
-        il.InsertBefore(first,il.Create(OpCodes.Call,hook("Plan")));
+        il.InsertBefore(first,il.Create(OpCodes.Call,plan));
+        il.InsertBefore(first,il.Create(OpCodes.Dup));
+        il.InsertBefore(first,il.Create(OpCodes.Brtrue,save));
+        il.InsertBefore(first,il.Create(OpCodes.Pop));
 
         var valid=tree.Methods.Single(m=>m.Name=="IsValid");
         il=valid.Body.GetILProcessor();

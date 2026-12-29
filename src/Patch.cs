@@ -10,6 +10,7 @@ public static class CspPatch {
         using(var resolver=new DefaultAssemblyResolver()){
             resolver.AddSearchDirectory(managed);
             var opts=new ReaderParameters{AssemblyResolver=resolver};
+            int? hitEvent=null;
             using(var src=ModuleDefinition.ReadModule(Path.Combine(dir,"CastleStoryPlus.dll"),opts))
             foreach(string name in new[]{"Assembly-CSharp-firstpass.dll","UnityEngine.Networking.dll"}){
                 string file=Path.Combine(dir,name);
@@ -20,9 +21,12 @@ public static class CspPatch {
                         return game.ImportReference(type.Methods.Single(x=>x.Name==parts.Last()));
                     };
                     if(name=="Assembly-CSharp-firstpass.dll"){
+                        hitEvent=ProjectileEvent(game);
+                        QueuePressurePatch.ApplyGame(game,src);
                         MacePatch.Apply(game,src);
                         ImpactPatch.Apply(game,src);
                         Gameplay(game,hook);
+                        CrewCounts(game,hook("CrewList"));
                         StoragePatch.Apply(game);
                         RtsControlsPatch.Apply(game,src);
                         RtsModePatch.Apply(game,src);
@@ -52,14 +56,65 @@ public static class CspPatch {
                     }
                     else {
                         Network(game,hook);
+                        QueuePressurePatch.Apply(game,src);
+                        ProjectileWarnings(game,hook,hitEvent.Value);
                         ObserversPatch.Apply(game);
                         LocatorCleanupPatch.ApplyNetworking(game);
                     }
+                    FrameTimings(game,src);
                     game.Write(file);
                 }
             }
         }
     }
+    // Keep Project's predicates, selection and pooled list lifetimes intact.
+    // Only the final conversion to a Lua value has a count-only alternative.
+    static void CrewCounts(ModuleDefinition game,MethodReference encode){
+        var type=game.GetType("Brix.Game.AI.Project");
+        foreach(string name in new[]{"lua_GetIdlersInfo","lua_GetBuildersInfo"}){
+            var method=type.Methods.Single(m=>m.Name==name);
+            var il=method.Body.GetILProcessor();
+            var calls=method.Body.Instructions.Where(i=>i.OpCode==OpCodes.Call &&
+                ((MethodReference)i.Operand).Name=="FromObject").ToArray();
+            if(calls.Length!=(name=="lua_GetIdlersInfo"?3:2) || method.Parameters.Count!=2 ||
+               method.Parameters[1].ParameterType.FullName!=encode.Parameters[3].ParameterType.FullName)
+                throw new InvalidDataException("Worker summary "+name);
+            foreach(var call in calls){
+                var original=(GenericInstanceMethod)call.Operand;
+                if(original.DeclaringType.FullName!=encode.ReturnType.FullName ||
+                   original.GenericArguments.Single().FullName!=encode.Parameters[1].ParameterType.FullName)
+                    throw new InvalidDataException("Worker list "+name);
+                il.InsertBefore(call,il.Create(OpCodes.Ldarg_1));
+                call.Operand=encode;
+            }
+        }
+    }
+
+    // Omit both the calls and their references in ordinary releases.
+    static void FrameTimings(ModuleDefinition target,ModuleDefinition runtime){
+        var stats=runtime.GetType("PlusFrameTimings");
+        if(stats==null)return;
+        var start=target.ImportReference(stats.Methods.Single(m=>m.Name=="Start"));
+        var stop=target.ImportReference(stats.Methods.Single(m=>m.Name=="Stop"));
+        var clock=target.GetType("Brix.Game.GameClock");
+        var owner=clock ?? target.GetType("UnityEngine.Networking.NetworkIdentity");
+        foreach(string name in clock==null ? new[]{"UNetStaticUpdate"} : new[]{"Update","FixedUpdate","LateUpdate"}){
+            var body=owner.Methods.Single(m=>m.Name==name).Body;
+            var last=body.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
+            if(last!=body.Instructions.Last() || body.ExceptionHandlers.Count!=0 ||
+               body.Instructions.Any(i=>i.Operand==last))throw new InvalidDataException("Profile section "+name);
+            var stamp=new VariableDefinition(target.TypeSystem.Int64);
+            body.Variables.Add(stamp);
+            var il=body.GetILProcessor();
+            var first=body.Instructions.First();
+            il.InsertBefore(first,il.Create(OpCodes.Call,start));
+            il.InsertBefore(first,il.Create(OpCodes.Stloc,stamp));
+            il.InsertBefore(last,il.Create(OpCodes.Ldloc,stamp));
+            il.InsertBefore(last,il.Create(clock==null ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0));
+            il.InsertBefore(last,il.Create(OpCodes.Call,stop));
+        }
+    }
+
     // Keep gameobjects.json on native component types. The factory has already
     // instantiated the weapon or station when the game populates its properties.
     static void SaveProperty(TypeDefinition owner, MethodReference attribute,
@@ -251,11 +306,33 @@ public static class CspPatch {
         il.Emit(OpCodes.Ret);
     }
 
+    static void StationRemoval(Func<string,string,MethodDefinition> method,Func<string,MethodReference> hook){
+        const string plans="Brix.Game.Network.UNetBlueprint";
+        foreach(var name in new[]{"CmdDestroyBluePrint","_UnspawnBlueprint","CmdPlaceAnti"}){
+            var fn=method(plans,name);
+            var il=fn.Body.GetILProcessor();
+            var first=fn.Body.Instructions.First();
+            bool placing=name=="CmdPlaceAnti";
+            foreach(int index in placing?new[]{1,2,4,5}:new[]{0})
+                il.InsertBefore(first,il.Create(OpCodes.Ldarg,fn.Parameters[index]));
+            il.InsertBefore(first,il.Create(OpCodes.Call,hook(placing?"BuildClaims.CanRemove":"BuildClaims.LivePlan")));
+            il.InsertBefore(first,il.Create(OpCodes.Brtrue,first));
+            il.InsertBefore(first,il.Create(OpCodes.Ret));
+        }
+        foreach(var fn in new[]{method("Brix.Game.Components.Blueprint","MorphToObject"),
+                                 method("Brix.Game.Components.ValidatorComponent","UpdateBlueprintState")}){
+            var release=fn.Body.Instructions.Single(i=>i.OpCode==OpCodes.Call && i.Operand is MethodReference &&
+                ((MethodReference)i.Operand).FullName=="System.Void Brix.Lifecycle.Pooling.ObjectPoolSingleton::Release(UnityEngine.GameObject)");
+            release.Operand=hook("BuildClaims.ReleaseStation");
+        }
+    }
+
     static void Gameplay(ModuleDefinition game,Func<string,MethodReference> hook){
         LabelUpdates(game,hook);
         Icons(game,hook);
         BallistaInteractions(game,hook);
         Func<string,string,MethodDefinition> method=(t,n)=>game.GetType(t).Methods.Single(x=>x.Name==n);
+        StationRemoval(method,hook);
         foreach(var cmd in new[]{"AddMoveToVolumeGoal:Move:2","AddMoveToGoal:MovePoint:4","AddCallToArmsGoal:Mobilize:1","AssignWorker:Assign:2","WorkOnCatapult:Assign:2"}){
             var parts=cmd.Split(':');
             var fn=method("Brix.Game.Network."+ (parts[1]=="Assign"?"UNetCatapult":"UNetProjectCmd"),"Cmd"+parts[0]);
@@ -279,6 +356,20 @@ public static class CspPatch {
             prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Brfalse,pop));
             prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ret));
             prefixIL.InsertBefore(at,pop);
+            if(idle){
+                // IdleActions.None neither hires nor prepares a callback. Check
+                // deliveries first, then avoid the unused captured worker state.
+                var empty=fn.Body.Instructions.Single(i=>i.OpCode==OpCodes.Ldsfld &&
+                    ((FieldReference)i.Operand).Name=="Empty");
+                if(at.OpCode!=OpCodes.Newobj || !((MethodReference)at.Operand).DeclaringType.Name.StartsWith("<PackageFor>") ||
+                   fn.Parameters[0].ParameterType.FullName!="IdleProject/IdleActions" ||
+                   method("IdleProject","Hires").Body.CodeSize!=0x24)
+                    throw new InvalidDataException("IdleProject.PackageFor version");
+                prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ldarg_1));
+                prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Brtrue,at));
+                prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ldsfld,(FieldReference)empty.Operand));
+                prefixIL.InsertBefore(at,Instruction.Create(OpCodes.Ret));
+            }
         }
         {
             var fn=method("Brix.Game.Components.CraftingLabor","<ProcessQueue>m__3");
@@ -346,6 +437,14 @@ public static class CspPatch {
         var display=method("RecipeDisplay","ShowRecipe");
         var displayEnd=display.Body.Instructions.Single(i=>i.OpCode==OpCodes.Ret);
         var di=display.Body.GetILProcessor();
+        // A finished bolt occupies the output slot outside CraftingInventory.
+        // Hide any queued recipe (including non-bolt recipes) until pickup.
+        var show=display.Body.Instructions.First();
+        di.InsertBefore(show,Instruction.Create(OpCodes.Ldarg_0));
+        di.InsertBefore(show,Instruction.Create(OpCodes.Call,hook("BoltSupply.Blocked")));
+        di.InsertBefore(show,Instruction.Create(OpCodes.Brfalse,show));
+        di.InsertBefore(show,Instruction.Create(OpCodes.Ldnull));
+        di.InsertBefore(show,Instruction.Create(OpCodes.Starg,display.Parameters[0]));
         di.InsertBefore(displayEnd,Instruction.Create(OpCodes.Ldarg_0));
         di.InsertBefore(displayEnd,Instruction.Create(OpCodes.Ldarg_1));
         foreach(var name in new[]{"Bow","Crossbow"}){
@@ -616,6 +715,51 @@ public static class CspPatch {
             icons.InsertBefore(call,Instruction.Create(OpCodes.Ret));
         }
     }
+    // The game's UNet weaver assigns this ID. Read the actual constant and
+    // verify that the projectile sender writes that same field to the wire.
+    static int ProjectileEvent(ModuleDefinition game){
+        var type=game.GetType("Brix.Game.AI.KinematicProjectile");
+        var field=type.Fields.Single(f=>f.Name=="kEventEventHitTarget" && f.IsStatic);
+        var store=type.Methods.Single(m=>m.Name==".cctor").Body.Instructions
+            .Single(i=>i.OpCode==OpCodes.Stsfld && i.Operand==field);
+        var read=type.Methods.Single(m=>m.Name=="CallEventHitTarget").Body.Instructions
+            .Single(i=>i.OpCode==OpCodes.Ldsfld && i.Operand==field);
+        if(store.Previous.OpCode!=OpCodes.Ldc_I4 || read.Next.OpCode!=OpCodes.Callvirt ||
+           ((MethodReference)read.Next.Operand).Name!="WritePackedUInt32")
+            throw new InvalidDataException("KinematicProjectile.EventHitTarget");
+        return (int)store.Previous.Operand;
+    }
+
+    static void ProjectileWarnings(ModuleDefinition net,Func<string,MethodReference> hook,int hitEvent){
+        const string ns="UnityEngine.Networking.";
+        var body=net.GetType(ns+"ClientScene").Methods.Single(m=>m.Name=="OnSyncEventMessage").Body;
+        var warning=body.Instructions.Single(i=>i.OpCode==OpCodes.Ldstr &&
+            (string)i.Operand=="Did not find target for SyncEvent message for ");
+        var end=body.Instructions.Last();
+        if(end.OpCode!=OpCodes.Ret || warning.Previous.OpCode!=OpCodes.Brfalse_S ||
+           warning.Previous.Operand!=end || warning.Previous.Previous.OpCode!=OpCodes.Call ||
+           ((MethodReference)warning.Previous.Previous.Operand).Name!="get_logWarn" ||
+           body.Variables[0].VariableType.MetadataType!=MetadataType.Int32 ||
+           body.Variables[1].VariableType.FullName!=ns+"NetworkInstanceId" ||
+           warning.Next.OpCode!=OpCodes.Ldloc_1)
+            throw new InvalidDataException("ClientScene.OnSyncEventMessage warning");
+        var il=body.GetILProcessor();
+        var conn=net.GetType(ns+"NetworkMessage").Fields.Single(f=>f.Name=="conn");
+        var value=net.GetType(ns+"NetworkInstanceId").Methods.Single(m=>m.Name=="get_Value");
+        // Only the missing-object warning reaches this point, after logWarn.
+        // The loopback connection type is internal to the networking assembly.
+        il.InsertBefore(warning,il.Create(OpCodes.Ldloc_0));
+        il.InsertBefore(warning,il.Create(OpCodes.Ldc_I4,hitEvent));
+        il.InsertBefore(warning,il.Create(OpCodes.Bne_Un_S,warning));
+        il.InsertBefore(warning,il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(warning,il.Create(OpCodes.Ldfld,conn));
+        il.InsertBefore(warning,il.Create(OpCodes.Isinst,net.GetType(ns+"ULocalConnectionToServer")));
+        il.InsertBefore(warning,il.Create(OpCodes.Ldloca_S,body.Variables[1]));
+        il.InsertBefore(warning,il.Create(OpCodes.Call,value));
+        il.InsertBefore(warning,il.Create(OpCodes.Call,hook("HostProjectileLog.Allow")));
+        il.InsertBefore(warning,il.Create(OpCodes.Brfalse_S,end));
+    }
+
     static void Network(ModuleDefinition game,Func<string,MethodReference> hook){
         int total=0;
         foreach(string side in new[]{"NetworkClient","NetworkServerSimple"}) {

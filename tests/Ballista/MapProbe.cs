@@ -130,6 +130,18 @@ public class MapProbe : MonoBehaviour
             {
                 if (Report() != 2) throw new Exception("Expected two weapons after reload");
                 Log("Both weapons restored");
+                if (System.IO.File.Exists("bolt.flag"))
+                {
+                    gameObject.AddComponent<BoltProbe>();
+                    enabled = false;
+                    return;
+                }
+                if (System.IO.File.Exists("auto-fire.flag"))
+                {
+                    gameObject.AddComponent<AutoFireProbe>();
+                    enabled = false;
+                    return;
+                }
                 if (System.IO.File.Exists("fire.flag"))
                 {
                     gameObject.AddComponent<FireProbe>();

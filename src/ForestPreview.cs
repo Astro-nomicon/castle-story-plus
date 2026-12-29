@@ -12,6 +12,8 @@ public sealed class ForestPreview
     readonly List<Color32> colors=new List<Color32>();
     readonly List<int> indices=new List<int>();
     readonly List<Mesh> batches=new List<Mesh>();
+    struct Marker { public XYZ position; public bool stump; }
+    readonly List<Marker> markers=new List<Marker>();
     Material material;
     int count;
 
@@ -79,17 +81,32 @@ public sealed class ForestPreview
 
     public void Rebuild(List<XYZ> sites)
     {
-        count=0;
-        if(sites==null || sites.Count==0)return;
+        if(sites==null || sites.Count==0){count=0;markers.Clear();return;}
         if(!material){
+            count=0;
             var shader=Shader.Find("Sprites/Default");
             if(!shader)return;
             material=new Material(shader){hideFlags=HideFlags.HideAndDontSave};
         }
-        foreach(var p in sites){
+        // The planner reuses its list across polls. Compare the actual cells
+        // and stump colours before regenerating and uploading the same mesh.
+        bool dirty=count==0 || markers.Count!=sites.Count;
+        if(dirty)markers.Clear();
+        for(int i=0;i<sites.Count;i++){
+            XYZ p=sites[i];
+            bool stump=ForestTree.IsStump(p);
+            if(i==markers.Count)markers.Add(new Marker{position=p,stump=stump});
+            else if(markers[i].position!=p || markers[i].stump!=stump){
+                markers[i]=new Marker{position=p,stump=stump};
+                dirty=true;
+            }
+        }
+        if(!dirty)return;
+        count=0;
+        foreach(var marker in markers){
             // Unity 5.6 supports only 16-bit mesh indices.
             if(vertices.Count+9*Sides+1>65535)Flush();
-            Tree(p.ToVector3(),ForestTree.IsStump(p));
+            Tree(marker.position.ToVector3(),marker.stump);
         }
         Flush();
     }
@@ -106,6 +123,7 @@ public sealed class ForestPreview
     public void Dispose()
     {
         count=0;
+        markers.Clear();
         foreach(var mesh in batches)if(mesh)Object.Destroy(mesh);
         batches.Clear();
         if(material)Object.Destroy(material);

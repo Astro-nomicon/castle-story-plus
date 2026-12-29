@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Vector3=UnityEngine.Vector3;
 using Ray=UnityEngine.Ray;
 using Mathf=UnityEngine.Mathf;
+using NetworkInstanceId=System.Int32;
 
 enum Mode { Direct, Auto, Point, Track }
 enum BoltKind { Empty, Wood }
@@ -43,8 +44,8 @@ class GameObject : Item {
 class DamageReceiver : Item {}
 class BricktronDamageReceiver : DamageReceiver {
     public int netId;
-    public float CurrentHP;
-    public bool shielded;
+    public float CurrentHP,MaxHP;
+    public bool shielded,blocked;
     public bool IsInvincible {get{if(!gameObject.activeInHierarchy)throw new Exception("inactive");return shielded;}}
     public GameObject gameObject=new GameObject();
     public Transform transform=new Transform();
@@ -54,6 +55,7 @@ class UnitBars {public static List<Item> Units=new List<Item>();}
 class CatapultOperations {public bool Operator=true;}
 class Rack {
     public BoltKind Loaded;
+    public int Count;
     public CatapultOperations Operations=new CatapultOperations();
     public void UpdateOperator(){}
 }
@@ -113,6 +115,14 @@ struct Snapshot {
     public Mode mode;
 }
 abstract class Rig : Item {
+    // Physics and actual discharge are covered separately in Ballista/AutoFire.
+    protected Rig fire {get{return this;}}
+    public int probes;
+    public bool CanHit(BricktronDamageReceiver hp,Vector3 center){
+        probes++;
+        if(!center.Equals(hp.transform.p+Vector3.up))throw new Exception("stale aim point");
+        return !hp.blocked;
+    }
     public bool hovering,overEnemy,selected;
     public float released,previous;
     public Vector3 cursor;
@@ -154,12 +164,140 @@ class Test {
         var a=old.Tick();var b=current.Tick();
         Check(a.Equals(b),"resolve "+Time.time);return a.id;
     }
+    // Both selectors agree on open ground with full-health enemies. Check
+    // wounded enemies and sustained tracking separately.
+    static int FirstPick(){
+        old.ResetAim();current.ResetAim();
+        old.mode=current.mode=Mode.Auto;
+        return Tick();
+    }
+    static void Expect(After rig,BricktronDamageReceiver enemy,string action){
+        var s=rig.Tick();
+        Check(s.ok && s.has && s.run && s.mode==Mode.Auto && s.id==enemy.netId &&
+            s.position.Equals(enemy.transform.p+Vector3.up),action+": expected "+enemy.netId+", got "+s.id);
+    }
+    static void Rank(){
+        var rig=new After();
+        rig.gameObject.team=friends;
+        rig.rack.Loaded=BoltKind.Wood;
+        var small=new BricktronDamageReceiver{netId=1,MaxHP=300,CurrentHP=300};
+        var heavy=new BricktronDamageReceiver{netId=2,MaxHP=2400,CurrentHP=50};
+        var other=new BricktronDamageReceiver{netId=3,MaxHP=2400,CurrentHP=2400};
+        foreach(var hp in new[]{small,heavy,other}){
+            hp.transform.p=new Vector3(10*hp.netId,0,0);
+            hp.gameObject.team=foes;
+        }
+        UnitBars.Units.Add(small);UnitBars.Units.Add(heavy);
+        Expect(rig,heavy,"wounded heavy before healthy small enemy");
+        heavy.blocked=true;
+        Time.time+=.25f;
+        Expect(rig,small,"ignore unreachable heavy");
+        heavy.blocked=false;
+        Time.time+=.25f;
+        Expect(rig,small,"keep current target when heavy reappears");
+        UnitBars.Units.Insert(0,other);
+        small.CurrentHP=0;
+        Expect(rig,heavy,"nearest on equal max HP despite lower current HP");
+        heavy.CurrentHP=0;
+        small.CurrentHP=small.MaxHP;
+        other.blocked=true;
+        Time.time+=.25f;
+        Expect(rig,small,"ignore dead and obstructed high max HP enemies");
+        UnitBars.Units.Clear();Time.time=0;
+    }
+    static void Focus(){
+        var rig=new After();
+        rig.gameObject.team=friends;
+        rig.rack.Loaded=BoltKind.Wood;
+        var first=new BricktronDamageReceiver{netId=1,MaxHP=2400,CurrentHP=2400};
+        var second=new BricktronDamageReceiver{netId=2,MaxHP=2100,CurrentHP=2100};
+        var third=new BricktronDamageReceiver{netId=3,MaxHP=3000,CurrentHP=3000};
+        foreach(var hp in new[]{first,second,third}){
+            hp.transform.p=new Vector3(30-hp.netId,0,0);
+            hp.gameObject.team=foes;
+        }
+        UnitBars.Units.Add(second);UnitBars.Units.Add(first);
+        rig.rack.Operations.Operator=false;
+        Check(!rig.Tick().has,"no acquisition without an operator");
+        rig.rack.Operations.Operator=true;
+        rig.rack.Loaded=BoltKind.Empty;
+        Check(!rig.Tick().has,"wait for bolt before acquisition");
+        rig.rack.Loaded=BoltKind.Wood;
+        Expect(rig,first,"highest HP");
+        first.CurrentHP-=480;
+        first.transform.p=new Vector3(35,1,7);
+        Time.time+=.125f;
+        Expect(rig,first,"follow moving wounded target");
+        Check(rig.probes==1,"repeated trajectory check before poll");
+        Time.time+=.125f;
+        Expect(rig,first,"lower HP at poll");
+        Check(rig.probes==2,"recheck current trajectory at poll");
+        UnitBars.Units.Add(third);
+        Time.time+=.25f;
+        Expect(rig,first,"stronger enemy arrived");
+        int probes=rig.probes;
+        rig.rack.Loaded=BoltKind.Empty;
+        rig.AfterShot();
+        for(int i=0;i<12;i++){
+            Time.time+=.25f;
+            Expect(rig,first,"reloading");
+        }
+        Check(rig.probes==probes,"trajectory checked with empty chamber");
+        rig.rack.Loaded=BoltKind.Wood;
+        Expect(rig,first,"reload complete");
+        first.CurrentHP=0;
+        Expect(rig,third,"death");
+        third.transform.p=new Vector3(61,0,0);
+        Expect(rig,second,"too far");
+        first.CurrentHP=2400;
+        second.transform.p=new Vector3(9,0,0);
+        Expect(rig,first,"too close");
+        second.transform.p=new Vector3(18,0,0);
+        first.gameObject.team=friends;
+        Expect(rig,second,"changed faction");
+        first.gameObject.team=foes;
+        second.blocked=true;
+        Time.time+=.25f;
+        Expect(rig,first,"lost clear shot");
+        rig.rack.Loaded=BoltKind.Empty;
+        rig.AfterShot();
+        Time.time+=.25f;
+        Expect(rig,first,"second reload");
+        second.blocked=false;first.blocked=true;
+        rig.rack.Loaded=BoltKind.Wood;
+        Expect(rig,second,"obstruction on reload");
+        first.blocked=false;second.netId=4;
+        Expect(rig,first,"pooled unit reused");
+        first.shielded=true;
+        Expect(rig,second,"invincible");
+        second.blocked=true;
+        Time.time+=.25f;
+        Check(!rig.Tick().ok && !rig.HasTarget && !rig.target && rig.running,"no clear shot");
+        second.blocked=false;
+        Time.time+=.25f;
+        Expect(rig,second,"line of fire reopened");
+        first.shielded=false;
+        rig.rack.Loaded=BoltKind.Empty;
+        rig.AfterShot();
+        second.gameObject.activeInHierarchy=false;
+        Check(!rig.Tick().has && !rig.target && rig.targetId==0,"target lost during reload");
+        rig.rack.Loaded=BoltKind.Wood;
+        Expect(rig,first,"acquire on reload after despawn");
+        UnitBars.Units.Clear();Time.time=0;
+    }
     static void Reset(){Transform.reads=Faction.reads=Affiliation.checks=Physics.reads=0;}
-    static void Main(){
+    static int Main(){
+        try{Run();return 0;}
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+    }
+    static void Run(){
+        Rank();
+        Focus();
         old.gameObject.team=current.gameObject.team=friends;
+        old.rack.Loaded=current.rack.Loaded=BoltKind.Wood;
         var units=new BricktronDamageReceiver[101];
         for(int i=0;i<units.Length;i++){
-            var hp=units[i]=new BricktronDamageReceiver{netId=i+1,CurrentHP=100+i};
+            var hp=units[i]=new BricktronDamageReceiver{netId=i+1,MaxHP=100+i,CurrentHP=100+i};
             hp.transform.p=new Vector3(20,0,0);
             hp.gameObject.hp=hp;hp.gameObject.team=i==0?null:foes;
             UnitBars.Units.Add(hp);
@@ -171,12 +309,11 @@ class Test {
         for(int i=1;i<units.Length;i++)units[i].gameObject.team=friends;
         Check(Tick()==0,"null faction");
         units[1].gameObject.team=units[2].gameObject.team=foes;
-        units[1].CurrentHP=units[2].CurrentHP=200;
+        units[1].MaxHP=units[1].CurrentHP=units[2].MaxHP=units[2].CurrentHP=200;
         Time.time=.2f;Check(Tick()==0,"before poll");
         Time.time=.25f;Check(Tick()==2,"first on tie");
         units[2].transform.p=new Vector3(0,0,10);
-        old.rack.Loaded=current.rack.Loaded=BoltKind.Wood;
-        Check(Tick()==3,"reload and minimum");
+        Check(FirstPick()==3,"nearest on tie and minimum");
         units[2].transform.p=new Vector3(0,0,9.9f);
         units[1].transform.p=new Vector3(0,0,60);
         Check(Tick()==2,"maximum");
@@ -186,14 +323,12 @@ class Test {
         for(int i=0;i<10000;i++){
             var hp=units[random.Next(units.Length)];
             hp.transform.p=new Vector3(random.Next(-60,61),random.Next(-10,11),random.Next(-60,61));
-            hp.CurrentHP=random.Next(0,5)*100;
+            hp.MaxHP=hp.CurrentHP=random.Next(0,5)*100;
             hp.shielded=random.Next(5)==0;
             hp.gameObject.activeInHierarchy=random.Next(4)>0;
             hp.gameObject.team=random.Next(3)==0?null:random.Next(2)==0?foes:friends;
             Time.time+=.05f;
-            old.rack.Operations.Operator=current.rack.Operations.Operator=random.Next(4)!=0;
-            old.rack.Loaded=current.rack.Loaded=(BoltKind)random.Next(2);
-            Tick();
+            FirstPick();
         }
         old.mode=current.mode=Mode.Track;
         old.target=current.target=units[1];old.targetId=current.targetId=2;
@@ -242,6 +377,6 @@ class Test {
             Reset();rig.path.calls=0;rig.Plot(new Vector3(25,2,3));
             Console.WriteLine(rig.GetType()+" path writes "+rig.path.calls+", gravity reads "+Physics.reads);
         }
-        Console.WriteLine("PASS 10000 auto ticks, boundaries, manual and hover, 2000 trajectories");
+        Console.WriteLine("PASS 10000 first picks, max HP ranking, auto focus and loss, reload, boundaries, manual and hover, 2000 trajectories");
     }
 }

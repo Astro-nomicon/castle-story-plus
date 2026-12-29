@@ -1,3 +1,9 @@
+namespace After {
+    partial class BoltSupply {
+        internal static Node Resupply(Labor worker,bool run){return Route(worker,run,true);}
+    }
+}
+
 class LocalTests
 {
     const BoltKind W=BoltKind.Wood,I=BoltKind.Iron,E=BoltKind.Empty;
@@ -26,6 +32,49 @@ class LocalTests
         Check((offer==null)==(trip==null),"probe differs from execution");
         Check(trip+""==want,"expected "+want+", got "+trip);
         return trip;
+    }
+
+    static void LowReserve(int radius){
+        New.radius=radius;
+        BallistaRack.All.Clear();
+        var full=BallistaRack.Gun(I,5,true);
+        var gun=BallistaRack.Gun(I,30);
+        var bench=new Source(I,1,7,true);
+        var empty=new Source(E,0,9);
+        New.Setup(new[]{bench,empty},worker);
+        gun.FreeSlots=3;
+        Check(New.Resupply(worker,false)==null && New.Resupply(worker,true)==null,
+              "three remaining and full exchange both wait");
+        gun.FreeSlots=4;
+        Check(New.Resupply(worker,false)==Node.Empty &&
+              New.Resupply(worker,true)+""=="gun 0,-1,1,-1","two remaining, direct from workshop");
+        gun.Carrier=worker;
+        Check(New.Resupply(worker,true)==null,"another worker booked the urgent trip");
+        gun.Carrier=null;
+        gun.FreeSlots=6;
+        New.Book(0,worker);
+        Check(New.Resupply(worker,true)==null,"pickup claimed after offer");
+        New.Setup(new[]{new Source(W,2,4),bench,empty},worker);
+        Check(New.Resupply(worker,true)+""=="gun 1,-1,1,-1","preferred bolts still win");
+        gun.ops.affiliation.f=Faction.them;
+        Check(New.Resupply(worker,false)==null,"wrong faction");
+        gun.ops.affiliation.f=Faction.us;
+        full.FreeSlots=5;
+        New.Setup(new[]{new Source(W,2,4)},worker);
+        Check(New.Resupply(worker,true)+""=="gun 0,-1,0,-1","one remaining, fallback from pallet");
+        full.Carrier=worker;
+        New.Setup(new[]{new Source(I,2,-20)},worker);
+        Check((New.Resupply(worker,true)==null)==(radius>0),"pickup to rack leg respects radius");
+        New.Setup(new[]{new Source(I,2,60)},worker);
+        Check((New.Resupply(worker,true)==null)==(radius>0),"worker to pickup leg respects radius");
+        gun.transform.p=new Vector3(55);
+        New.Setup(new[]{new Source(I,2,30)},worker);
+        Check((New.Resupply(worker,true)==null)==(radius>0),"worker to rack leg respects radius");
+        BallistaRack.All.Clear();
+        New.Setup(new[]{bench,empty},worker);
+        Check(New.Resupply(worker,true)==null,"storage never jumps the queue");
+        New.Setup(new[]{new Source(E,0){wrong=true,native=true}},worker);
+        Check(New.Resupply(worker,true)==null,"cleanup never jumps the queue");
     }
 
     static void Main(){
@@ -95,6 +144,8 @@ class LocalTests
         BallistaRack.Gun(I,21);
         Route("gun 0,-1,1,-1",new Source(I,1,16,true),new Source(E,0,10));
 
+        LowReserve(0);
+        LowReserve(40);
         Console.WriteLine("PASS local logistics ({0} checks)",checks);
     }
 }

@@ -93,6 +93,7 @@ public sealed class BallistaRack : MonoBehaviour
 
     internal static readonly System.Collections.Generic.List<BallistaRack> All=new System.Collections.Generic.List<BallistaRack>();
     internal Labor Carrier;
+    internal System.Action CancelDelivery;
     internal BallistaUI.TagCache label;
     CatapultOperations operations;
     internal CatapultOperations Operations {
@@ -313,6 +314,8 @@ public sealed class BallistaRack : MonoBehaviour
     void OnDisable()
     {
         All.Remove(this);
+        if(CancelDelivery!=null && NetworkServer.active)CancelDelivery();
+        CancelDelivery=null;
         operations=null;
         Carrier=null;
         hiring=null;

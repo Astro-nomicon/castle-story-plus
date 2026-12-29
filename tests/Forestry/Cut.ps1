@@ -29,6 +29,18 @@ try{
     $filter=$cleanup.Methods.Where({$_.Name -like '<Initialize>*' -and $_.HasBody}).Body.Instructions
     if(@($search -match 'ForestOrders::CleanupRadius\(').Count -ne 1 -or
        @($filter -match 'ForestOrders::Cleanup\(').Count -ne 1){throw 'Missing log filter or radius check'}
+    # Planting can return an empty but valid pooled set. Only a null result
+    # must fall through to the native registry scan and young-tree filter.
+    $refresh=$game.GetType('Brix.Game.AI.TreeGoalProvider').Methods.Where({$_.Name -eq 'Refresh'})[0].Body.Instructions
+    $calls=$refresh.Where({$_.Operand -is [Mono.Cecil.MethodReference]})
+    $expected='Plan,GetRegisteredTreesAroundBalise,ToPooledHashSet,Filter,RemoveOutdatedGoals,AddNewGoals,Dispose,get_time'
+    if(($calls.Operand.Name -join ',') -ne $expected){throw 'Unexpected tree goal scan, set release or timer'}
+    $branch=$calls[0].Next.Next
+    $store=$calls[3].Next
+    if($branch.Previous.OpCode.Code -ne 'Dup' -or $branch.OpCode.Code -ne 'Brtrue' -or
+       $branch.Operand -ne $store -or $store.OpCode.Code -ne 'Stloc_0' -or
+       $branch.Next.OpCode.Code -ne 'Pop' -or $branch.Next.Next -ne $calls[1].Previous -or
+       $calls[3].Operand.DeclaringType.Name -ne 'ForestGuard'){throw 'Planting and logging branches overlap'}
     $tree=$game.GetType('Brix.Legacy.DamagedTree')
     $attack=$game.GetType('Brix.Game.AI.TreeGoal/<SpawnAndAttackTree>c__AnonStorey0').Methods.Where({$_.Name -eq '<>m__2'})[0]
     if($attack.Body.Instructions.Operand.Name -notcontains 'CspStrike' -or
@@ -67,6 +79,16 @@ try{
     $logs.OpCode=[Mono.Cecil.Cil.OpCodes]::Ldc_I4_0
     $il.Append($logs)
     $il.Emit([Mono.Cecil.Cil.OpCodes]::Ret)
+    # Keep real marker comparisons and geometry. Stand in only for live
+    # stump lookup, material readiness and uploading each batch to Unity.
+    $preview=$runtime.GetType('ForestPreview').Methods.Where({$_.Name -eq 'Rebuild'})[0]
+    foreach($ins in $preview.Body.Instructions.Where({$_.Operand -is [Mono.Cecil.MethodReference]})){
+        switch($ins.Operand.Name){
+            'IsStump' {$ins.Operand=Get-ProbeCall $runtime 'IsStump'}
+            'op_Implicit' {$ins.Operand=Get-ProbeCall $runtime 'Present'}
+            'Flush' {$ins.Operand=Get-ProbeCall $runtime 'Upload'}
+        }
+    }
     $game.Write("$test\Assembly-CSharp-firstpass.dll")
     $runtime.Write("$test\CastleStoryPlus.dll")
     $core.Write("$test\Brix.Core.dll")

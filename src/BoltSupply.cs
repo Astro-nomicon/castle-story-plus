@@ -40,12 +40,13 @@ public sealed class BoltSupply : NetworkBehaviour
     static TransferInstruction transfer;
     static readonly Dictionary<Labor,BoltSupply> held=new Dictionary<Labor,BoltSupply>();
     static BoltSupply HeldBy(Labor worker){
-        BoltSupply s;
-        if(NetworkServer.active)return held.TryGetValue(worker,out s)?s:null;
         if(!worker)return null;
+        BoltSupply source;
+        if(NetworkServer.active)return held.TryGetValue(worker,out source)?source:null;
         var id=worker.GetComponent<NetworkIdentity>();
-        if(id)foreach(var depot in sources)
-            if(depot && depot.manual && depot.hauler==id.netId)return depot;
+        if(id)foreach(var s in sources)
+            if(s && ((s.manual && s.hauler==id.netId) ||
+                (s.benchHands!=null && s.benchHands.Contains(id.netId))))return s;
         return null;
     }
     internal static bool Holding(Labor worker){return HeldBy(worker)!=null;}
@@ -54,7 +55,9 @@ public sealed class BoltSupply : NetworkBehaviour
         if(!isActiveAndEnabled || !w || !w.isActiveAndEnabled ||
            stock.affiliation.faction!=w.affiliation.faction || !w.recepteur.IsEmpty())return false;
         var from=HeldBy(w);
-        if(!depot)return ReadyOnBench && (!collecting || collecting==w) && !from && BallistaCrew.Free(w);
+        if(!depot)return ReadyOnBench && (!collecting || collecting==w) && !from &&
+            (BallistaCrew.Free(w) || (w.Operable is CraftingStation && w.Profession!=null &&
+                (int)w.Profession.OccupationType==0));
         if(from==this)return true;
         if(courier || picked)return false;
         if(from)return Accepts(from.kind);
@@ -79,7 +82,7 @@ public sealed class BoltSupply : NetworkBehaviour
     static TransferInstruction loadRack;
     internal static bool CanUnload(Labor w,BallistaRack rack){
         var from=HeldBy(w);
-        return from && from.manual && from.picked && from.count>0 && w.isActiveAndEnabled &&
+        return from && (!from.depot || (from.manual && from.picked && from.count>0)) && w.isActiveAndEnabled &&
             w.Operable==null && w.recepteur.IsEmpty() && from.stock.affiliation.faction==w.affiliation.faction &&
             rack && rack.isActiveAndEnabled && rack.FreeSlots>0 &&
             rack.Operations.affiliation.faction==w.affiliation.faction;
@@ -101,11 +104,10 @@ public sealed class BoltSupply : NetworkBehaviour
             .Do((Func<bool>)(()=>{
                 // Another courier may have filled the last slot while we walked.
                 // Keep the bolt in hand unless this exact rack accepts it.
-                if(!w || !source || HeldBy(w)!=source || source.courier!=w ||
+                if(!w || !source || HeldBy(w)!=source ||
                    !CanUnload(w,rack) || rack.GetComponent<NetworkIdentity>().netId!=id ||
                    !rack.TryStore(source.kind))return false;
-                source.count--;
-                source.ReleaseManual();
+                source.Unloaded(w);
                 return true;
             })).ToNode;
     }
@@ -113,43 +115,57 @@ public sealed class BoltSupply : NetworkBehaviour
         var dest=obj ? obj.GetComponent<BoltSupply>() : null;
         if(!NetworkServer.active || !dest || !dest.CanHandle(w))return Node.Empty;
         var from=HeldBy(w);
+        Shipment claim=null;
         return Node.Sequence
             .Do((Func<bool>)(()=>{
                 if(!dest || !w || !dest.CanHandle(w) || HeldBy(w)!=from)return false;
                 if(!dest.depot){
                     // Supersede an automatic trip before it reaches the bench.
+                    if(dest.booking!=null)dest.booking.Cancel();
+                    claim=new Shipment(w);
+                    dest.booking=claim;
                     dest.collecting=w;
-                    dest.courier=null;
                 }
                 return true;
             }))
             .Do((Func<StaticNode>)(()=>NavigationNodes.RunToExactly(w,Location.LeadingTo(dest.transform.position,2,true))))
             .Do((Func<bool>)(()=>{
-                if(!dest || !w || !dest.CanHandle(w) || HeldBy(w)!=from)return false;
+                if(!dest || !w || !dest.CanHandle(w) || HeldBy(w)!=from ||
+                   (!dest.depot && (claim==null || dest.booking!=claim || !claim.Valid)))return false;
                 if(from){
                     if(from!=dest){
                         dest.kind=from.kind;
                         dest.count++;
-                        from.count--;
                         dest.Changed();
+                        from.Unloaded(w);
                     }
-                    from.ReleaseManual();
+                    else from.ReleaseManual();
                     return true;
                 }
                 var hands=w.GetComponent<Interaction>();
                 var prop=Ballista.carried[(int)dest.kind-1];
                 if(!hands || prop==null)return false;
-                dest.courier=w;
-                dest.manualHands=hands;
-                dest.hauler=w.GetComponent<NetworkIdentity>().netId;
-                dest.picked=dest.manual=true;
+                if(dest.depot){
+                    dest.courier=w;
+                    dest.manualHands=hands;
+                    dest.hauler=w.GetComponent<NetworkIdentity>().netId;
+                    dest.picked=dest.manual=true;
+                }else{
+                    claim.hands=hands;
+                    dest.TakeFromBench(claim);
+                }
                 held[w]=dest;
                 cargo[hands]=prop;
                 dest.Changed();
                 hands.UpdateCarrying();
                 return true;
             }))
-            .Finally(()=>{if(dest && dest.collecting==w)dest.collecting=null;}).ToNode;
+            .Finally(()=>{if(dest && claim!=null && dest.booking==claim)dest.ClearBooking();}).ToNode;
+    }
+    void Unloaded(Labor worker){
+        if(depot){count--;ReleaseManual();return;}
+        for(int i=loads.Count-1;i>=0;i--)
+            if(loads[i].worker==worker && loads[i].Manual){FinishManual(loads[i],true);return;}
     }
     void ReleaseManual(){
         bool server=NetworkServer.active;
@@ -177,6 +193,85 @@ public sealed class BoltSupply : NetworkBehaviour
     public static Key CarryProp(Key normal,Interaction worker){
         Key prop;
         return normal==null && cargo.TryGetValue(worker,out prop)?prop:normal;
+    }
+
+    // A workbench has one output slot, not one courier. Once a worker leaves
+    // with a bolt the next output must be independently collectible. Retain the
+    // shipment at its origin only for cancellation and save/load accounting.
+    sealed class Shipment {
+        internal readonly Labor worker;
+        readonly Brix.Game.AI.Task task;
+        readonly NetworkIdentity identity;
+        internal readonly NetworkInstanceId id;
+        internal Interaction hands;
+        internal Action cancel;
+        internal Shipment(Labor w){
+            worker=w;
+            task=w.CurrentTask;
+            identity=w.GetComponent<NetworkIdentity>();
+            id=identity.netId;
+        }
+        internal bool Manual { get {return !ReferenceEquals(hands,null);} }
+        internal bool Valid {get{
+            return worker && worker.isActiveAndEnabled && identity && identity.netId==id &&
+                (Manual || ReferenceEquals(task,worker.CurrentTask));
+        }}
+        internal void Cancel(){if(cancel!=null)cancel();}
+    }
+    Shipment booking;
+    List<Shipment> loads;
+    List<NetworkInstanceId> benchHands;
+    void ClearBooking(){
+        booking=null;
+        collecting=courier=null;
+    }
+    void TakeFromBench(Shipment item){
+        if(loads==null)loads=new List<Shipment>();
+        loads.Add(item);
+        if(item.Manual){
+            if(benchHands==null)benchHands=new List<NetworkInstanceId>();
+            benchHands.Add(item.id);
+        }
+        count--;
+        ClearBooking();
+    }
+    void FinishManual(Shipment item,bool delivered){
+        if(!loads.Remove(item))return;
+        benchHands.Remove(item.id);
+        held.Remove(item.worker);
+        cargo.Remove(item.hands);
+        if(!delivered)count++;
+        if(isActiveAndEnabled)Changed();
+        if(item.hands && item.hands.isActiveAndEnabled)item.hands.UpdateCarrying();
+    }
+    void CheckShipments(){
+        if(booking!=null && !booking.Valid){
+            booking.Cancel();
+            ClearBooking();
+        }
+        if(loads==null)return;
+        for(int i=loads.Count-1;i>=0;i--){
+            var item=loads[i];
+            if(item.Manual){
+                if(!item.Valid || !item.hands || !item.worker.recepteur.IsEmpty() ||
+                   item.worker.Operable!=null || item.worker.affiliation.faction!=stock.affiliation.faction)
+                    FinishManual(item,false);
+            }else if(!item.Valid)item.Cancel();
+        }
+    }
+    void ClearShipments(){
+        if(booking!=null){
+            if(NetworkServer.active)booking.Cancel();
+            ClearBooking();
+        }
+        if(loads!=null){
+            if(NetworkServer.active)for(int i=loads.Count-1;i>=0;i--){
+                var item=loads[i];
+                if(item.Manual)FinishManual(item,false);else item.Cancel();
+            }
+            loads.Clear();
+        }
+        if(benchHands!=null)benchHands.Clear();
     }
     Recepteur receiver;
     Recepteur stock { get {
@@ -255,16 +350,16 @@ public sealed class BoltSupply : NetworkBehaviour
         var station = output.GetComponent<CraftingStation>();
         var preview=station.GetComponentInChildren<RecipeDisplay>();
         if(preview)BallistaUI.HideCraft(preview);
-        Restore(station, Save(station) + recipe.Info.QtyCreated);
+        var source=station.GetComponent<BoltSupply>();
+        Restore(station, (source ? source.count : 0) + recipe.Info.QtyCreated);
         return true;
     }
 
-    // A trip reserves stock but only unloading debits it. Saves during a trip
-    // therefore keep the entire shipment at the station exactly once.
+    // Old saves already count undelivered bolts in the station's balance.
     public static int Save(CraftingStation station)
     {
         var source = station.GetComponent<BoltSupply>();
-        return source ? source.count : 0;
+        return source ? source.count+(source.loads==null ? 0 : source.loads.Count) : 0;
     }
 
     public static void Restore(CraftingStation station, int amount)
@@ -277,8 +372,8 @@ public sealed class BoltSupply : NetworkBehaviour
         source.Changed();
     }
     public static bool Blocked(Component labor){
-        var s=labor.GetComponent<BoltSupply>();
-        return s && s.count>(s.picked?1:0);
+        var s=labor.GetComponentInParent<BoltSupply>();
+        return s && s.ReadyOnBench;
     }
     public static string SaveDepot(Recepteur obj){
         var s=obj.GetComponent<BoltSupply>();
@@ -328,7 +423,13 @@ public sealed class BoltSupply : NetworkBehaviour
         if(count>0){pileCapacity=-1;Show();}
     }
     void LateUpdate(){
+        if(refreshPreview && Brix.Game.User.LocalUser){
+            refreshPreview=false;
+            var preview=GetComponentInChildren<RecipeDisplay>();
+            if(preview)preview.FromStation(GetComponent<CraftingStation>());
+        }
         if(!NetworkServer.active)return;
+        CheckShipments();
         if(manual && (!courier || !courier.isActiveAndEnabled || !manualHands ||
            courier.GetComponent<NetworkIdentity>().netId!=hauler ||
            !courier.recepteur.IsEmpty() || courier.Operable!=null ||
@@ -349,6 +450,8 @@ public sealed class BoltSupply : NetworkBehaviour
         }
     }
     void OnDisable(){
+        ClearShipments();
+        ResetPreview();
         if(manual || !NetworkServer.active)ReleaseManual();
         sources.Remove(this);
         stocked.Remove(this);
@@ -362,12 +465,27 @@ public sealed class BoltSupply : NetworkBehaviour
     public override void OnStartServer(){BallistaNetwork.EnsureHandler();}
     public override bool OnSerialize(NetworkWriter w,bool initial){
         if(!initial){w.WritePackedUInt32(syncVarDirtyBits);if(syncVarDirtyBits==0)return false;}
-        w.Write(count);w.Write((byte)kind);w.Write((byte)filter);w.Write((byte)(manual?2:picked?1:0));w.Write(hauler);
+        // The extra IDs are needed only for explicit orders from a bench.
+        // Automatic trips use the normal replicated tool for their visuals.
+        int n=benchHands==null?0:benchHands.Count;
+        w.Write(count);w.Write((byte)kind);w.Write((byte)filter);w.Write((byte)(n>0?3:manual?2:picked?1:0));w.Write(hauler);
+        if(n>0){
+            w.Write((ushort)n);
+            foreach(var id in benchHands)w.Write(id);
+        }
         return true;
     }
     public override void OnDeserialize(NetworkReader r,bool initial){
         if(!initial && r.ReadPackedUInt32()==0)return;
-        count=r.ReadInt32();kind=(BoltKind)r.ReadByte();filter=(BoltKind)r.ReadByte();byte carrying=r.ReadByte();picked=carrying!=0;manual=carrying==2;hauler=r.ReadNetworkId();
+        count=r.ReadInt32();kind=(BoltKind)r.ReadByte();filter=(BoltKind)r.ReadByte();
+        byte carrying=r.ReadByte();
+        picked=carrying==1 || carrying==2;manual=carrying==2;hauler=r.ReadNetworkId();
+        if(benchHands!=null)benchHands.Clear();
+        if(carrying==3){
+            int n=r.ReadUInt16();
+            if(benchHands==null)benchHands=new List<NetworkInstanceId>();
+            for(int i=0;i<n;i++)benchHands.Add(r.ReadNetworkId());
+        }
         Show();
     }
     void Changed(){
@@ -430,11 +548,20 @@ public sealed class BoltSupply : NetworkBehaviour
     int pileCapacity,visible;
     BoltKind pileKind;
     float bottom;
+    bool refreshPreview;
+    void ResetPreview(){
+        refreshPreview=false;
+        if(depot)return;
+        var preview=GetComponentInChildren<RecipeDisplay>(true);
+        if(preview)BallistaUI.HideCraft(preview);
+    }
     void Show(){
         int n=OnShelf;
         int capacity=n>0?Capacity:0;
         n=Math.Min(n,capacity);
-        if(display && (!depot || pileKind!=kind || pileCapacity!=capacity || n<=0)){
+        if(!depot && (n>0)!=(display!=null))refreshPreview=true;
+        if(display && (pileKind!=kind || pileCapacity!=capacity || n<=0)){
+            display.SetActive(false);
             Destroy(display);
             display=null;
         }
@@ -457,6 +584,7 @@ public sealed class BoltSupply : NetworkBehaviour
             display=new GameObject("Ballista bolts");
             display.transform.SetParent(transform,false);
             if(!depot){
+                visible=n;pileKind=kind;pileCapacity=capacity;
                 OnBench(AddBolt(display.transform,mesh,material),mesh,bench??Vector3.up*.89f,kind);
                 return;
             }
@@ -514,10 +642,18 @@ public sealed class BoltSupply : NetworkBehaviour
     }
 
     public static Node Fetch(CatapultOperations gun,Labor worker){return Node.Empty;}
-    static Brix.Game.AI.InstructionType.LaborInstruction delivery;
-    public static OrderPackage<Labor> Delivery(Labor worker){
-        if(!NetworkServer.active || (cleanup.Count==0 && Stocked().Count==0) ||
-           !BallistaCrew.Free(worker) || Route(worker,false)==null)return null;
+    static Brix.Game.AI.InstructionType.LaborInstruction delivery,resupply;
+    public static OrderPackage<Labor> Delivery(Labor worker,bool lowOnly=false){
+        if(!NetworkServer.active || ((lowOnly || cleanup.Count==0) && Stocked().Count==0) ||
+           !BallistaCrew.Free(worker) || Route(worker,false,lowOnly)==null)return null;
+        if(lowOnly){
+            // The rack may have been claimed since the offer. A higher-priority
+            // trip must never turn into routine stock sorting or an exchange.
+            if(resupply==null)resupply=new Brix.Game.AI.InstructionType.LaborInstruction("CSP_Resupply",
+                Brix.UI.Icons.IconKey.FromString("CSP_WoodBolt"),
+                w=>RtsMode.MayResupply(w) ? Route(w,true,true)??Node.Empty : Node.Empty);
+            return Order.Package.Of<Labor>(resupply,Labor.DecisionSource.Project);
+        }
         if(delivery==null)delivery=new Brix.Game.AI.InstructionType.LaborInstruction("CSP_Bolts",
             Brix.UI.Icons.IconKey.FromString("CSP_WoodBolt"),w=>Route(w,true)??Node.Empty);
         return Order.Package.Of<Labor>(delivery,Labor.DecisionSource.Project);
@@ -676,13 +812,13 @@ public sealed class BoltSupply : NetworkBehaviour
             if(!dest || rank>score){score=rank;dest=d;}
         }
     }
-    static Node Route(Labor w,bool run){
+    static Node Route(Labor w,bool run,bool lowOnly=false){
         // PackageFor only asks whether work exists. Recheck all reservations
         // when starting the order: another worker may have claimed a source.
         var stockedSources=Stocked();
-        if(stockedSources.Count==0)return Tidy(w,run);
+        if(stockedSources.Count==0)return lowOnly ? null : Tidy(w,run);
         int radius=RtsMode.Radius(w);
-        if(radius>0)return LocalRoute(w,run,radius,stockedSources);
+        if(radius>0)return LocalRoute(w,run,radius,stockedSources,lowOnly);
         var faction=w.affiliation.faction;
         var pos=w.transform.position;
         float now=Time.time;
@@ -693,13 +829,14 @@ public sealed class BoltSupply : NetworkBehaviour
             if(s.kind==BoltKind.Wood)woodPlan.Source(s,pos);
             if(s.kind==BoltKind.Iron)ironPlan.Source(s,pos);
         }
-        if(!woodPlan.supply && !ironPlan.supply)return Tidy(w,run);
+        if(!woodPlan.supply && !ironPlan.supply)return lowOnly ? null : Tidy(w,run);
 
         BallistaRack gun=null;
         BoltSupply source=null;
         float best=float.MinValue;
         foreach(var rack in BallistaRack.All){
             if(!rack || !rack.isActiveAndEnabled || rack.Carrier)continue;
+            if(lowOnly && rack.Count>2)continue;
             if(rack.FreeSlots==0 && rack.Preferred==BoltKind.Empty)continue;
             if(rack.Operations.affiliation.faction!=faction)continue;
             if(rack.FreeSlots==0){
@@ -717,6 +854,7 @@ public sealed class BoltSupply : NetworkBehaviour
             float score=tier*DedicatedBonus-Vector3.Distance(start,rack.transform.position);
             if(score>best){best=score;source=candidate;gun=rack;}
         }
+        if(lowOnly)return gun ? source.Trip(w,null,gun) : null;
         if(gun && source.kind==gun.Preferred)return source.Trip(w,null,gun);
 
         // A pallet can receive a displaced bolt or a direct delivery. Test
@@ -764,7 +902,7 @@ public sealed class BoltSupply : NetworkBehaviour
     // A globally best source can be outside the receiving rack's district.
     // Select sources per destination while local logistics is enabled. Keep
     // the original single-pass route for the ordinary, unrestricted mode.
-    static Node LocalRoute(Labor w,bool run,int radius,List<BoltSupply> stockedSources){
+    static Node LocalRoute(Labor w,bool run,int radius,List<BoltSupply> stockedSources,bool lowOnly){
         var faction=w.affiliation.faction;
         var pos=w.transform.position;
         float now=Time.time;
@@ -776,6 +914,7 @@ public sealed class BoltSupply : NetworkBehaviour
         foreach(var rack in BallistaRack.All){
             if(!rack || !rack.isActiveAndEnabled || rack.Carrier ||
                 rack.Operations.affiliation.faction!=faction)continue;
+            if(lowOnly && rack.Count>2)continue;
             bool full=rack.FreeSlots==0;
             if(full && rack.ReturnKind==BoltKind.Empty)continue;
             var target=rack.transform.position;
@@ -814,6 +953,7 @@ public sealed class BoltSupply : NetworkBehaviour
             float score=tier*DedicatedBonus-Vector3.Distance(plan.start,target);
             if(score>best){best=score;source=plan.supply;gun=rack;}
         }
+        if(lowOnly)return gun ? source.Trip(w,null,gun) : null;
         if(gun && source.kind==gun.Preferred)return source.Trip(w,null,gun);
         if(swap.back)return swap.supply.Trip(w,null,swap.gun,swap.back);
         if(gun)return source.Trip(w,null,gun);
@@ -841,11 +981,44 @@ public sealed class BoltSupply : NetworkBehaviour
         var outgoing=exchange ? rack.ReturnKind : BoltKind.Empty;
         GameObject bundle=null;
         Interaction hands=null;
-        bool delivered=false;
-        Func<bool> valid=()=>this && w && !manual && isActiveAndEnabled && count>0 && courier==w &&
+        bool delivered=false,detached=false,finished=false;
+        Shipment tripOwner=null;
+        Func<bool> valid=()=>!finished && tripOwner!=null && tripOwner.Valid && this && isActiveAndEnabled &&
+            (detached || (booking==tripOwner && !manual && count>0 && courier==w)) &&
             stock.affiliation.faction==w.affiliation.faction &&
-            ((dest && dest.courier==w && dest.stock.affiliation.faction==w.affiliation.faction) ||
-             (rack && rack.Carrier==w && rack.Operations.affiliation.faction==w.affiliation.faction));
+            ((dest && dest.booking==tripOwner && dest.courier==w && dest.stock.affiliation.faction==w.affiliation.faction) ||
+             (rack && rack.isActiveAndEnabled && rack.Carrier==w && rack.Operations.affiliation.faction==w.affiliation.faction));
+        Action commit=()=>{
+            if(detached)loads.Remove(tripOwner);else count--;
+            delivered=true;
+        };
+        // The task can disappear without the AI reaching Finally. All owners
+        // share the same idempotent cleanup, including a rack being dismantled.
+        Action finish=()=>{
+            if(finished || tripOwner==null)return;
+            finished=true;
+            if(bundle)Destroy(bundle);
+            if(booked && back && back!=this && back.booking==tripOwner){
+                back.booking=null;
+                back.ReleaseCourier();
+            }
+            bool resetHands=!ReferenceEquals(hands,null) && cargo.Remove(hands);
+            if(rack && rack.CancelDelivery==tripOwner.cancel){
+                rack.Carrier=null;rack.CancelDelivery=null;
+                rack.GetComponent<BallistaNetwork>().Carry(null,BoltKind.Empty,0);
+            }
+            if(dest && dest.booking==tripOwner){dest.ClearBooking();dest.Lock();}
+            if(this && detached && !delivered && loads.Remove(tripOwner)){
+                count++;
+                if(isActiveAndEnabled)Changed();
+            }
+            if(this && booking==tripOwner){
+                booking=null;
+                if(!delivered)retry=Time.time+5;
+                ReleaseCourier();
+            }
+            if(resetHands && hands && hands.isActiveAndEnabled)hands.UpdateCarrying();
+        };
         Action<BoltKind> showCargo=k=>{
             if(bundle)Destroy(bundle);
             var prop=Ballista.carried[(int)k-1];
@@ -862,7 +1035,8 @@ public sealed class BoltSupply : NetworkBehaviour
         };
         var trip=Node.Sequence
             .Do((Func<bool>)(()=>{
-                if(!this || !w || !Available(w) || count<=0 || !RtsMode.General(w))return false;
+                if(!this || !w || !Available(w) || count<=0 || kind!=incoming ||
+                   !BallistaCrew.Free(w) || !RtsMode.General(w))return false;
                 if(exchange){
                     if(!rack || rack.Carrier || rack.ReturnKind!=outgoing || outgoing==BoltKind.Empty ||
                        (!depot && !ReadyOnBench) || kind!=incoming || rack.Preferred!=incoming ||
@@ -875,18 +1049,25 @@ public sealed class BoltSupply : NetworkBehaviour
                 else if(dest && dest.Available(w) && dest.Accepts(kind)){dest.courier=w;dest.Lock();}
                 else if(rack && !rack.Carrier && rack.FreeSlots>0)rack.Carrier=w;
                 else return false;
+                booking=tripOwner=new Shipment(w);
+                tripOwner.cancel=finish;
+                if(dest)dest.booking=tripOwner;
+                if(booked)back.booking=tripOwner;
+                if(rack)rack.CancelDelivery=finish;
                 courier=w;
                 return valid();
             }))
             .Do((Func<StaticNode>)(()=>NavigationNodes.RunToExactly(w,Location.LeadingTo(transform.position,2,true))))
             .Do((Func<bool>)(()=>{
                 if(!valid())return false;
-                picked=true;hauler=w.GetComponent<NetworkIdentity>().netId;Changed();
+                if(!depot){TakeFromBench(tripOwner);detached=true;}
+                else {picked=true;hauler=tripOwner.id;}
+                Changed();
                 hands=w.GetComponent<Interaction>();
                 showCargo(kind);
                 return true;
             }))
-            .Do((Func<StaticNode>)(()=>NavigationNodes.RunToExactly(w,Location.LeadingTo(dest?dest.transform.position:rack.transform.position,rack?3:2,true))))
+            .Do((Func<StaticNode>)(()=>valid()?NavigationNodes.RunToExactly(w,Location.LeadingTo(dest?dest.transform.position:rack.transform.position,rack?3:2,true)):Node.Empty))
             .Do((Func<bool>)(()=>{
                 if(!valid())return false;
                 if(exchange){
@@ -894,7 +1075,7 @@ public sealed class BoltSupply : NetworkBehaviour
                     if(rack.FreeSlots>0){
                         // The gun fired while we walked: fill the new vacancy instead.
                         if(!rack.TryStore(kind))return false;
-                        count--;delivered=true;
+                        commit();
                         return true;
                     }
                     if(!back || !back.isActiveAndEnabled || back.courier!=w ||
@@ -905,15 +1086,14 @@ public sealed class BoltSupply : NetworkBehaviour
                     if(!rack.Exchange(incoming,outgoing))return false;
                     // Commit both sides together. While the worker walks back, the
                     // returned bolt is saved at its destination but hidden from the pile.
-                    count--;
+                    commit();
                     back.kind=outgoing;
                     back.count++;
                     back.picked=true;
-                    back.hauler=hauler;
-                    returning=delivered=true;
-                    if(back!=this){
+                    back.hauler=tripOwner.id;
+                    returning=true;
+                    if(back!=this && !detached){
                         picked=false;
-                        if(!depot)courier=null;
                         Changed();
                     }
                     back.Changed();
@@ -924,22 +1104,11 @@ public sealed class BoltSupply : NetworkBehaviour
                    dest.stock.ExclusiveRessource==null && (dest.filter==BoltKind.Empty || dest.filter==kind)){
                     dest.kind=kind;dest.count++;dest.Changed();
                 }else if(!rack || !rack.TryStore(kind))return false;
-                count--;delivered=true;
+                commit();
                 return true;
             }));
-        if(exchange)trip=trip.Do((Func<StaticNode>)(()=>returning && back && back.courier==w ?
+        if(exchange)trip=trip.Do((Func<StaticNode>)(()=>returning && !finished && back && back.booking==tripOwner ?
             NavigationNodes.RunToExactly(w,Location.LeadingTo(back.transform.position,2,true)):Node.Empty));
-        return trip.Finally(()=>{
-                if(bundle)Destroy(bundle);
-                if(booked && back && back!=this && back.courier==w)back.ReleaseCourier();
-                bool resetHands=!ReferenceEquals(hands,null) && cargo.Remove(hands);
-                if(rack && rack.Carrier==w){rack.Carrier=null;rack.GetComponent<BallistaNetwork>().Carry(null,BoltKind.Empty,0);}
-                if(dest && dest.courier==w){dest.courier=null;dest.Lock();}
-                if(this && !manual && courier==w){
-                    if(!delivered)retry=Time.time+5;
-                    ReleaseCourier();
-                }
-                if(resetHands && hands && hands.isActiveAndEnabled)hands.UpdateCarrying();
-            }).ToNode;
+        return trip.Finally(finish).ToNode;
     }
 }

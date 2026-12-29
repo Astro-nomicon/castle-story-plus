@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Brix.Game.AI;
 using Brix.Game.AI.Nodes;
 using Brix.Game.Components;
+using Brix.Game.Components.Volumes;
 using Brix.Game.Semantique;
 using Motus.Behavior;
 using UnityEngine;
@@ -14,6 +15,53 @@ using UnityEngine.Networking;
 // which is also used to accept the delivery and to decide when to build.
 public sealed class BuildClaims
 {
+    // Two players can cancel the same plan, or the host can finish it before
+    // the second command arrives. The native owner check dereferences it first.
+    public static bool LivePlan(GameObject plan)
+    {
+        if(!plan || !plan.activeInHierarchy)return false;
+        var imprint=plan.GetComponent<Brix.External.Factories.FactoryImprint>();
+        var side=plan.GetComponent<AffiliationComponent>();
+        return imprint && !imprint.Released && side && side.faction && side.faction.OwnerSyncList!=null;
+    }
+
+    static bool StationPlan(string key){return key=="Workbench" || key=="MachineShop";}
+
+    // Reject a late station removal before spawning an anti-blueprint. Never
+    // clear the cell itself: an entirely different building may occupy it now.
+    public static bool CanRemove(string name,Vector3 position,bool instant,GameObject project)
+    {
+        if(!instant && (!project || !project.activeInHierarchy || !project.GetComponent<BuildGoalProvider>()))return false;
+        if(!StationPlan(name))return true;
+        var cell=Brix.Engine.XYZ.FromVector3(position);
+        foreach(var v in VolumeRegistry.VolumesWithPropertyAt(cell,VProperty.fantome)){
+            var other=v.GameObject ? v.GameObject.GetComponent<Blueprint>() : null;
+            if(other && other.isServer && other.IsAnti && other.AssetKey.Name==name)return false;
+        }
+        foreach(var v in VolumeRegistry.VolumesWithPropertyAt(cell,VProperty.occupy)){
+            var station=v.GameObject ? v.GameObject.GetComponent<CraftingStation>() : null;
+            if(station && station.isActiveAndEnabled && station.GetType().Name==name &&
+               (station.transform.position-position).sqrMagnitude<.01f)return true;
+        }
+        return false;
+    }
+
+    // Both native removal paths used to release the local object first and
+    // rely on a later OnDestroy to tell the other players about it.
+    public static void ReleaseStation(GameObject obj)
+    {
+        if(!obj)return;
+        if(NetworkServer.active){
+            var blueprint=obj.GetComponent<Blueprint>();
+            var supplies=obj.GetComponent<BoltSupply>();
+            if((supplies && !supplies.depot) || (blueprint && blueprint.IsAnti && StationPlan(blueprint.AssetKey.Name))){
+                GameComponentExtender.SafeNetworkDestroy(obj);
+                return;
+            }
+        }
+        Brix.Lifecycle.Pooling.ObjectPoolSingleton.Release(obj);
+    }
+
     struct Trip
     {
         public Task Task;

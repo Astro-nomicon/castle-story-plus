@@ -21,6 +21,8 @@ $sources=@("$PSScriptRoot\$probe.cs")
 if ($Map) {
     $sources+="$PSScriptRoot\RackProbe.cs"
     $sources+="$PSScriptRoot\FireProbe.cs"
+    $sources+="$PSScriptRoot\AutoFireProbe.cs"
+    $sources+="$PSScriptRoot\BoltProbe.cs"
     $refs+="/r:$m\CastleStoryPlus.dll"
 }
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /nostdlib /noconfig "/out:$m\$probe.dll" $refs $sources

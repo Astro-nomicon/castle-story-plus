@@ -42,8 +42,42 @@ end
 
 ";
 
+    // The stock task bar reads only lengths. Cache the lengths on the usual
+    // project events, and materialize an actual roster only on explicit access.
+    static string Counts(string code)
+    {
+        const string idle="self._getIdlersInfo = Project.GetIdlersInfo()";
+        const string busy="self._getBuildersInfo[project] = Project.GetBuildersInfo(project)";
+        const string clear="self._getBuildersInfo[project] = nil";
+        const string readIdle="return self._getIdlersInfo";
+        const string readBusy="return self._getBuildersInfo[project]";
+        if(code.Contains("__csp_crew_count") || !code.Contains(idle) || !code.Contains(busy) ||
+           !code.Contains(clear) || !code.Contains(readIdle) || !code.Contains(readBusy))return code;
+        const string idlers="return #self:GetIdlersInfo().";
+        const string builders="return #self:GetBuildersInfo(project).";
+        if(!code.Contains(idlers+"all") || !code.Contains(idlers+"busy") || !code.Contains(idlers+"selected") ||
+           !code.Contains(builders+"all") || !code.Contains(builders+"selected"))return code;
+        return code.Replace(clear,clear+"\n        if self._cspBuilders then self._cspBuilders[project] = nil end")
+            .Replace(idle,@"self._getIdlersInfo = nil
+        self._cspIdle = Project.GetIdlersInfo(""__csp_crew_count"")")
+            .Replace(busy,@"self._getBuildersInfo[project] = nil
+        self._cspBuilders = self._cspBuilders or {}
+        self._cspBuilders[project] = Project.GetBuildersInfo(project, ""__csp_crew_count"")")
+            .Replace(readIdle,@"if self._cspIdle and not self._getIdlersInfo then
+            self._getIdlersInfo = Project.GetIdlersInfo()
+        end
+        return self._getIdlersInfo")
+            .Replace(readBusy,@"if self._cspBuilders and self._cspBuilders[project] and not self._getBuildersInfo[project] then
+            self._getBuildersInfo[project] = Project.GetBuildersInfo(project)
+        end
+        return self._getBuildersInfo[project]")
+            .Replace(idlers,"return self._cspIdle.")
+            .Replace(builders,"return self._cspBuilders[project].");
+    }
+
     public static string Menu(string code, string path)
     {
+        if (path.EndsWith("/LUI/Data/Data_Project.lua",StringComparison.OrdinalIgnoreCase))return Counts(code);
         if (path.EndsWith("/LUI/Menus/Game/Menu_TaskList.lua", StringComparison.OrdinalIgnoreCase)) {
             const string update = "_m.ConnectWhen(hk_Update,";
             const string callback = "||_m._collapsed:InvokeAll()";

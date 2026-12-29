@@ -8,7 +8,13 @@ if (!dir || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
 }
 const tag = path.join(dir,'baseline.txt')
 const versions = { A: fs.existsSync(tag) ? fs.readFileSync(tag,'utf8').trim() : '1.2.0', B: '1.2.7' }
-if(versions.A==='1.2.7' && fs.existsSync(path.join(dir,'cap.txt'))) versions.B='1.2.8'
+const candidate = path.join(dir,'candidate.txt')
+const single = fs.existsSync(path.join(dir,'single.txt'))
+if (fs.existsSync(candidate)) {
+  versions.B = fs.readFileSync(candidate,'utf8').trim()
+  if (!Object.values(versions).every(v=>/^\d+\.\d+\.\d+$/.test(v))) throw Error('Неверные версии для сравнения')
+}
+else if(versions.A==='1.2.7' && fs.existsSync(path.join(dir,'cap.txt'))) versions.B='1.2.8'
 else if (!['1.2.0','1.2.2'].includes(versions.A)) throw Error('Неизвестная версия для сравнения')
 
 function median(values) {
@@ -103,7 +109,7 @@ for (const row of table) {
 // run, or include runs with different populations on the two sides.
 const phases = new Set(runs.flatMap(r => r.phases.map(p => p.phase)))
 const metrics = ['frames','seconds','fps','medianMs','p95Ms','p99Ms','over33_33ms','gc0']
-for (const phase of phases) {
+for (const phase of single ? [] : phases) {
   const matched = []
   for (const [index,pair] of pairs) {
     const A = pair.A?.phases.find(p => p.phase === phase)
@@ -130,7 +136,8 @@ for (const phase of phases) {
   console.log(phase+' · пар '+matched.length+' · медианы по отрезкам · FPS '+fixed(A.fps)+' → '+fixed(B.fps)+
     ' ('+fixed(changePct.fps)+'%) · p95 '+fixed(A.p95Ms)+' → '+fixed(B.p95Ms)+' мс')
 }
-if (!comparisons.length && runs.length) errors.push('Нет сопоставимых пар')
+if (single && runs.some(r=>r.side!=='A')) errors.push('Во входных данных одиночного запуска обнаружена серия B')
+if (!single && !comparisons.length && runs.length) errors.push('Нет сопоставимых пар')
 for (const message of warnings) console.warn('Предупреждение — '+message)
 for (const message of errors) console.error('Ошибка — '+message)
 const report = {versions,runs,comparisons,warnings,errors}

@@ -14,6 +14,46 @@ function Get-CrewRegion([string]$Lua,[string]$Begin,[string]$End) {
     $Lua.Substring($a,$b-$a)
 }
 $taskPath="$Game/Info/Lua/LUI/Menus/Game/Menu_TaskList.lua"
+$dataPath="$Game/Info/Lua/LUI/Data/Data_Project.lua"
+$inputCode=[IO.File]::ReadAllText($dataPath)
+$dataCode=[CrewRefresh]::Menu($inputCode,$dataPath)
+if($dataCode -eq $inputCode -or [CrewRefresh]::Menu($dataCode,$dataPath) -ne $dataCode){throw 'Expected one project count patch'}
+$exercise=@'
+local _t,Project={},{}
+local queries,full,n=0,0,100
+function _t:Exists(p) return p~=3 end
+function Project.GetIdlersInfo(mode)
+    queries=queries+1
+    if mode=="__csp_crew_count" then return { all=n, busy=n-1, selected=1 } end
+    full=full+1
+    return { all={n} }
+end
+function Project.GetBuildersInfo(p,mode)
+    queries=queries+1
+    if mode=="__csp_crew_count" then return { all=n+p, selected=p } end
+    full=full+1
+    return { all={p,n} }
+end
+'@ + [Environment]::NewLine + (Get-CrewRegion $dataCode '_t.GetIdlersInfo =' '--hardcoded ids') + @'
+_t:OnSetIdlersInfo()
+_t:OnSetBuildersInfoMany({[1]=true,[2]=true,[3]=true})
+for i=1,1000 do
+    assert(_t:GetAllIdlersCount()==100 and _t:GetBusyIdlersCount()==99 and _t:GetSelectedIdlersCount()==1)
+    assert(_t:GetAllBuildersCount(1)==101 and _t:GetSelectedBuildersCount(2)==2)
+end
+assert(queries==3 and full==0)
+assert(_t:GetBuildersInfo(1).all[2]==100 and _t:GetIdlersInfo().all[1]==100)
+assert(_t:GetBuildersInfo(1)==_t:GetBuildersInfo(1) and _t:GetIdlersInfo()==_t:GetIdlersInfo() and full==2)
+n=5
+_t:OnSetIdlersInfo()
+_t:OnSetBuildersInfo(1)
+assert(_t:GetAllBuildersCount(1)==6 and _t:GetAllBuildersCount(2)==102)
+assert(_t:GetBuildersInfo(1).all[2]==5 and _t:GetIdlersInfo().all[1]==5 and full==4)
+_t:OnResetBuildersInfo(1)
+assert(_t:GetBuildersInfo(1)==nil and _t._cspBuilders[1]==nil and full==4)
+'@
+[void][MoonSharp.Interpreter.Script]::new().DoString($exercise,$null,'Project counts')
+'PASS 5000 counter reads, lazy detailed lists, refresh, reset and unknown projects'
 $tasks=[CrewRefresh]::Menu([IO.File]::ReadAllText($taskPath),$taskPath)
 if (!$tasks.Contains('cspRefreshTasks,') -or [CrewRefresh]::Menu($tasks,$taskPath) -ne $tasks) {throw 'Expected one task title patch'}
 $code=Get-CrewRegion $tasks 'local cspTitleFrames' '_m.ConnectWhen(hk_Update,'

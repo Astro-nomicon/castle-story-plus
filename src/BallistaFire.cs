@@ -111,6 +111,28 @@ public sealed class BallistaFire : MonoBehaviour
             Brix.UI.GameSelector.UIGameSelector.IsSelected(gameObject);
     }
 
+    int arrowMask;
+    internal bool CanHit(BricktronDamageReceiver candidate, Vector3 center)
+    {
+        var yaw = frame.rotation;
+        var tilt = bow.localRotation;
+        try {
+            Vector3 exit, velocity; float time;
+            return Solve(center, out exit, out velocity, out time) &&
+                ClearShot(candidate, exit, velocity, time);
+        } finally {
+            frame.rotation = yaw;
+            bow.localRotation = tilt;
+        }
+    }
+
+    bool ClearShot(BricktronDamageReceiver candidate, Vector3 exit, Vector3 velocity, float time)
+    {
+        if (arrowMask == 0) arrowMask = BallistaBolt.CollisionMask;
+        return BallistaBolt.CanReach(candidate, rack.Loaded, gameObject, gun.Operator.gameObject,
+            bow.position, StartTip(bow, exit), exit, velocity, time, arrowMask);
+    }
+
     bool Solve(Vector3 target, out Vector3 exit, out Vector3 velocity, out float time)
     {
         exit=velocity=Vector3.zero; time=0;
@@ -194,6 +216,12 @@ public sealed class BallistaFire : MonoBehaviour
         frame.rotation=desired;
         bow.localRotation=tilt;
         if(hovering || !gun.Operator || age<BallistaBolt.Snap || rack.Loaded==BoltKind.Empty || !aim.Running) return;
+        // A unit or obstacle can move between scans, or the chamber can
+        // switch from a piercing bolt to a wooden one while traversing.
+        if (aim.Auto && !ClearShot(aim.AutoTarget, exit, velocity, time)) {
+            aim.Obstructed();
+            return;
+        }
         var mesh = rack.slots[6].sharedMesh;
         var kind = rack.TryRelease();
         if (kind == BoltKind.Empty) return;
@@ -215,6 +243,10 @@ public sealed class BallistaFire : MonoBehaviour
 public sealed class BallistaBolt : MonoBehaviour
 {
     public const float Snap = .10f;
+    const float Step = .025f;
+    internal static int CollisionMask {
+        get { return Factory.Peek(new Factory.AssetKey("Test","Arrow")).GetComponent<Projectile>().LayerCollisionMask; }
+    }
     public BoltKind Kind { get; private set; }
     GameObject source, shooter;
     Vector3 tip, start, exit, velocity, last;
@@ -239,7 +271,7 @@ public sealed class BallistaBolt : MonoBehaviour
         transform.position = bow.position;
         start = BallistaFire.StartTip(bow, exit);
         last = bow.position;
-        mask = Factory.Peek(new Factory.AssetKey("Test","Arrow")).GetComponent<Projectile>().LayerCollisionMask;
+        mask = CollisionMask;
         launchTime = Time.time;
         Destroy(gameObject, 5f);
     }
@@ -256,11 +288,11 @@ public sealed class BallistaBolt : MonoBehaviour
         if (flight == 0 && !Advance(exit, initial)) return;
         float end=Mathf.Min(age-Snap,5f);
         float from=flight;
-        int steps=Mathf.Clamp(Mathf.CeilToInt((end-from)/.025f),1,32);
+        int steps=Mathf.Clamp(Mathf.CeilToInt((end-from)/Step),1,32);
         for(int i=1;i<=steps;i++){
             flight=from+(end-from)*i/steps;
             var v = velocity + Physics.gravity * flight;
-            var point = exit + velocity * flight + .5f * Physics.gravity * flight * flight;
+            var point = Arc(exit, velocity, Physics.gravity, flight);
             var rotation = Quaternion.FromToRotation(velocity, v) * initial;
             if (!Advance(point, rotation)) return;
         }
@@ -271,6 +303,54 @@ public sealed class BallistaBolt : MonoBehaviour
         if(!source)return;
         var pose=Quaternion.FromToRotation(rotation*BallistaFire.Stroke,segment.normalized)*rotation;
         source.GetComponent<BallistaNetwork>().Strike(Kind,type,hit.point,pose,unit);
+    }
+
+    static Vector3 Arc(Vector3 exit, Vector3 velocity, Vector3 gravity, float time)
+    {
+        return exit + velocity * time + .5f * gravity * time * time;
+    }
+
+    // Prediction and flight must agree on which colliders can stop a bolt.
+    static bool Contact(RaycastHit hit, GameObject source, GameObject shooter, out DamageReceiver victim)
+    {
+        victim = null;
+        if (!hit.collider || (source && hit.collider.transform.IsChildOf(source.transform)) ||
+            (shooter && hit.collider.transform.IsChildOf(shooter.transform))) return false;
+        victim = SignificantParent<DamageReceiver>.Of(hit);
+        return !(victim && CombatRules.ArrowShootThroughAllies && shooter && Affiliation.IsAllied(shooter, victim.gameObject));
+    }
+
+    static bool Pierces(BoltKind kind, DamageReceiver victim, GameObject shooter)
+    {
+        return kind == BoltKind.Iron && victim is BricktronDamageReceiver && shooter &&
+            Affiliation.IsEnemy(shooter, victim.gameObject);
+    }
+
+    internal static bool CanReach(BricktronDamageReceiver target, BoltKind kind, GameObject source,
+        GameObject shooter, Vector3 pivot, Vector3 start, Vector3 exit, Vector3 velocity, float time, int mask)
+    {
+        if (!target || time + Snap >= 5f) return false;
+        var gravity = Physics.gravity;
+        var last = pivot;
+        int steps = Mathf.CeilToInt(time / Step);
+        // Include the stroke along the rail. A parapet can be closer than
+        // the muzzle. Require contact with the intended unit, even for iron.
+        for (int i = -1; i <= steps; ++i) {
+            var point = i < 0 ? start : i == 0 ? exit : Arc(exit, velocity, gravity, time * i / steps);
+            var segment = point - last;
+            if (segment.sqrMagnitude < 1e-10f) continue;
+            RaycastHit single;
+            RaycastHit[] hits;
+            int count = Sweep(last, segment.normalized, segment.magnitude, mask, out single, out hits);
+            for (int j = 0; j < count; ++j) {
+                DamageReceiver victim;
+                if (!Contact(hits == null ? single : hits[j], source, shooter, out victim)) continue;
+                if (victim == target) return true;
+                if (!Pierces(kind, victim, shooter)) return false;
+            }
+            last = point;
+        }
+        return false;
     }
 
     // The usual flight segment is empty or has a single hit. Two results
@@ -300,16 +380,14 @@ public sealed class BallistaBolt : MonoBehaviour
         int count=Sweep(last,segment.normalized,segment.magnitude,mask,out single,out hits);
         for(int i=0;i<count;i++) {
             var hit=hits==null ? single : hits[i];
-            if (!hit.collider || (source && hit.collider.transform.IsChildOf(source.transform)) ||
-                (shooter && hit.collider.transform.IsChildOf(shooter.transform))) continue;
-            var victim = SignificantParent<DamageReceiver>.Of(hit);
+            DamageReceiver victim;
+            if (!Contact(hit, source, shooter, out victim)) continue;
             var character=victim as BricktronDamageReceiver;
             if (victim) {
-                if (CombatRules.ArrowShootThroughAllies && shooter && Affiliation.IsAllied(shooter, victim.gameObject)) continue;
                 if (struck==null) struck=new HashSet<int>();
                 if (!struck.Add(victim.GetInstanceID())) continue;
                 bool unit = victim is BricktronDamageReceiver;
-                bool through = Kind == BoltKind.Iron && unit && shooter && Affiliation.IsEnemy(shooter, victim.gameObject);
+                bool through = Pierces(Kind, victim, shooter);
                 if (!victim.IsInvincible && victim.CurrentHP > 0) {
                     // Character damage is fixed, independent of arrow multipliers and piercing resistance.
                     float amount = unit ? damage : damage * victim.ProjectileMultiplier;

@@ -7,6 +7,8 @@ const read = file=>fs.readFileSync(path.join(dir,file),'utf8').replace(/^\uFEFF/
 const trials = fs.readdirSync(dir).filter(n=>/^[AB]\d+-memory.tsv$/.test(n)).map(n=>n.split('-')[0]).sort()
 if (!trials.length) throw Error('No memory samples')
 const result = []
+const versions = fs.existsSync(path.join(dir,'candidate.txt'))
+    ? {A:read('baseline.txt')[0],B:read('candidate.txt')[0]} : {A:'1.2.7',B:'1.2.8'}
 const setups=new Set()
 const fixed = n=>n.toFixed(2)
 for(const id of trials) {
@@ -63,7 +65,7 @@ for(const id of trials) {
         const windows=samples.slice(3*phase,3*phase+3)
         const sum=fn=>windows.reduce((n,w)=>n+fn(w),0)
         const frames=sum(w=>w.frames), seconds=sum(w=>w.seconds)
-        const stats={id,version:id[0]==='A'?'1.2.7':'1.2.8',name,frames,seconds,windows,crash:crash>=0}
+        const stats={id,version:versions[id[0]],name,frames,seconds,windows,crash:crash>=0}
         stats.created=sum(w=>w.hits.new+w.hits.array+w.hits.box)
         stats.perFrame=stats.created/frames
         stats.perSecond=stats.created/seconds
@@ -85,6 +87,8 @@ for(const id of trials) {
     }
 }
 fs.writeFileSync(path.join(dir,'memory.json'),JSON.stringify(result,null,2)+'\n')
+// The historical HTML compares specific 1.2.x runs and labels.
+if (fs.existsSync(path.join(dir,'candidate.txt'))) return
 const html=fs.readFileSync(path.join(__dirname,'memory.html'),'utf8')
 const data=result.map(({sites,...meta})=>meta)
 fs.writeFileSync(path.join(dir,'memory.html'),html.replace('/*RESULTS*/',()=>JSON.stringify(data)))

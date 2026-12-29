@@ -7,13 +7,13 @@ internal static class RenderMemoryPatch
 {
     internal static void Apply(ModuleDefinition game, ModuleDefinition runtime)
     {
-        // Only generated render batches, after Rendre and set_bounds. The original
-        // MeshModifiable variations are still needed to build other LODs and colliders.
+        // Generated batches can also be requested later by a damaged resource.
+        // Use the owning LOD pool's prefix, not a Unity name lookup per mesh.
         var type=game.GetType("Brix.Engine.Environment.NaturePooler");
         var builders=type.Methods.Where(m=>m.Name=="GetCombinedMesh").ToArray();
         if(builders.Length!=2)throw new InvalidDataException("Nature pool overloads");
-        var upload=game.ImportReference(runtime.GetMemberReferences().OfType<MethodReference>()
-            .Single(m=>m.FullName=="System.Void UnityEngine.Mesh::UploadMeshData(System.Boolean)"));
+        var prefix=type.Fields.Single(f=>f.Name=="_namePrefix" && f.FieldType.MetadataType==MetadataType.String);
+        var upload=game.ImportReference(runtime.GetType("StoryProbe").Methods.Single(m=>m.Name=="UploadNatureMesh"));
         foreach(var method in builders)
         {
             var body=method.Body;
@@ -30,8 +30,9 @@ internal static class RenderMemoryPatch
             // Only cache misses pass this point. Preserve the dictionary, key and mesh.
             var il=body.GetILProcessor();
             il.InsertBefore(store,il.Create(OpCodes.Dup));
-            il.InsertBefore(store,il.Create(OpCodes.Ldc_I4_1));
-            il.InsertBefore(store,il.Create(OpCodes.Callvirt,upload));
+            il.InsertBefore(store,il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(store,il.Create(OpCodes.Ldfld,prefix));
+            il.InsertBefore(store,il.Create(OpCodes.Call,upload));
         }
     }
 }

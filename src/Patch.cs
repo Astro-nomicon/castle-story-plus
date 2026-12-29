@@ -543,6 +543,9 @@ public static class CspPatch {
         Action<MethodDefinition,string> prefix=(fn,name)=>fn.Body.GetILProcessor().InsertBefore(fn.Body.Instructions[0],Instruction.Create(OpCodes.Call,hook(name)));
         prefix(method("Brix.Input.CameraScript","Update"),"UnitBars.Tick");
         prefix(method("Brix.Input.InputModeController","Update"),"BricktronGroups.Tick");
+        prefix(method("Brix.Input.InputModeController","Update"),"MapPings.Tick");
+        prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"PingNetwork.Listen");
+        prefix(method("Brix.Game.User","CmdSetLevelReady"),"PingNetwork.Listen");
         prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"GroupSave.Listen");
         prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"ForestNetwork.Listen");
         prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"RtsNetwork.Listen");

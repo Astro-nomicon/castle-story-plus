@@ -31,6 +31,10 @@ public class SceneCleanup {
     class UnitBars {
         class Canvas:Component {}
         static class StoryProbe {public static void ReleaseView(){}}
+        static class PingNetwork {
+            public static int resets;
+            public static void Reset(){resets++;}
+        }
         static class RtsNetwork {
             public static int resets;
             public static void Reset(){resets++;}
@@ -75,6 +79,7 @@ public class SceneCleanup {
             Brix.Engine.Nature.BoulderRegistry.Instance.dead=true;
             canvas.dead=true;SceneManager.sceneUnloaded(new Scene());
             if(RtsNetwork.resets!=2)throw new Exception("Stale RTS state after scene change");
+            if(PingNetwork.resets!=2)throw new Exception("Stale ping cooldown after scene change");
             if(Brix.Engine.Nature.BoulderRegistry.Instance!=null)throw new Exception("Held old terrain");
             Time.frameCount++;Tick();
             if(failed || owned.Count!=1 || owned[0]!=live || canvas!=null || bars.Count!=0 || shown!=0)

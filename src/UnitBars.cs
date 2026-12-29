@@ -53,6 +53,7 @@ public static class UnitBars {
     static void SceneUnloaded(Scene scene) {
         StoryProbe.ReleaseView();
         RtsNetwork.Reset();
+        PingNetwork.Reset();
         // The rock registry owns terrain volumes and faction data. Only drop
         // a destroyed instance, never the active map on an additive unload.
         if(!Brix.Engine.Nature.BoulderRegistry.Instance)

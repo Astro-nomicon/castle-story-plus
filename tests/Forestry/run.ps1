@@ -1,7 +1,8 @@
-param([ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Trial='forest01',[switch]$Save,[switch]$Wheel,[switch]$Soil)
+param([ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Trial='forest01',[switch]$Save,[switch]$Wheel,[switch]$Soil,[switch]$Pings)
 $ErrorActionPreference='Stop'
-if([int]$Save.IsPresent+[int]$Wheel.IsPresent+[int]$Soil.IsPresent -gt 1){throw 'Choose one test'}
-$name=if($Save){'forest-save-lab'}else{'forest-lab'}
+if([int]$Save.IsPresent+[int]$Wheel.IsPresent+[int]$Soil.IsPresent+[int]$Pings.IsPresent -gt 1){throw 'Choose one test'}
+$name=if($Pings){'ping-lab'}elseif($Save){'forest-save-lab'}else{'forest-lab'}
+$tag=if($Pings){'Pings'}else{'Forestry'}
 $lab=(Resolve-Path "$PSScriptRoot\..\..\build\$name").Path
 $root="$lab\player"
 $out="$lab\$Trial"
@@ -20,7 +21,7 @@ Set-Content -LiteralPath "$root\trial.txt" -Value "..\$Trial" -Encoding ascii
 $proc=Start-Process -FilePath "$root\Castle Story.exe" -WorkingDirectory $root -WindowStyle Hidden -PassThru -ArgumentList "-popupwindow -silent-crashes -screen-width 1280 -screen-height 720 -screen-fullscreen 0 -logFile $Trial.log"
 if(!$proc.WaitForExit(570000)){throw "Timeout in test player $($proc.Id)"}
 Copy-Item -LiteralPath "$root\$Trial.log" -Destination "$out\player.log"
-$events=Get-Content "$out\player.log" | Where-Object {$_ -match '^\[Forestry\]|Crash!!!|^\S*Exception(:|\s*$)'}
+$events=Get-Content "$out\player.log" | Where-Object {$_ -match "^\[$tag\]|Crash!!!|^\S*Exception(:|\s*$)"}
 $events
 "Exit $($proc.ExitCode)" | Tee-Object -FilePath "$out\exit.txt"
 if($Save){
@@ -35,8 +36,8 @@ if($Save){
         Move-Item -LiteralPath $slots[0].FullName -Destination $out
     }elseif($events -match '^\[Forestry\] PASS'){throw 'Missing lab save'}
 }
-if($proc.ExitCode -ne 0 -or !($events -match '^\[Forestry\] PASS') -or
+if($proc.ExitCode -ne 0 -or !($events -match "^\[$tag\] PASS") -or
    ($events -match 'FAIL|Crash!!!|^(?!InvalidOperationException: Steamworks is not initialized\.)\S*Exception(:|\s*$)')){
-    throw 'Forest test failed'
+    throw "$tag test failed"
 }
-if(!$Save -and !$Wheel -and !$Soil){Copy-Item -LiteralPath "$PSScriptRoot\preview.html" -Destination "$out\index.html"}
+if(!$Save -and !$Wheel -and !$Soil -and !$Pings){Copy-Item -LiteralPath "$PSScriptRoot\preview.html" -Destination "$out\index.html"}

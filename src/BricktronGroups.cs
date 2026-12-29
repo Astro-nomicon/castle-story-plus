@@ -43,9 +43,12 @@ public sealed class BricktronGroups : MonoBehaviour {
 
     public static void Tick() {
         if(!Input.anyKeyDown) return;
+        bool all=Input.GetKeyDown(KeyCode.F2);
         int digit=0;
-        while(digit<10 && !Input.GetKeyDown(KeyCode.Alpha0+digit)) ++digit;
-        if(digit==10) return;
+        if(!all) {
+            while(digit<10 && !Input.GetKeyDown(KeyCode.Alpha0+digit)) ++digit;
+            if(digit==10) return;
+        }
         var selector=UIGameSelector.instance;
         if(!selector || !User.LocalUser || InputModeController.DefaultMode!=InputMode.command ||
            InputModeController.GetCurrentMode()!=InputMode.command ||
@@ -62,12 +65,14 @@ public sealed class BricktronGroups : MonoBehaviour {
         bool assign=Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
         bool append=Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
         if(assign && append) return;
+        if(all && (assign || append || !User.LocalUser.faction || User.LocalUser.faction.NetworkIsSpectator)) return;
         var groups=selector.GetComponent<BricktronGroups>();
         if(!groups) {
-            if(!assign && !append) return;
+            if(!all && !assign && !append) return;
             groups=selector.gameObject.AddComponent<BricktronGroups>();
         }
-        groups.Press(digit,assign,append,cameraRig);
+        if(all) groups.SelectAll();
+        else groups.Press(digit,assign,append,cameraRig);
     }
 
     static bool Available(GameObject unit) {
@@ -79,6 +84,32 @@ public sealed class BricktronGroups : MonoBehaviour {
 
     static bool Despawned(uint id) {
         return !ClientScene.FindLocalObject(new NetworkInstanceId(id));
+    }
+
+    // The full registry includes off-screen units even when bars are hidden.
+    // Recheck local control on each press, including shared factions.
+    void SelectAll() {
+        lastSlot=-1;
+        try {
+            UIGameSelector.GetSelectedInTrack(ref selection,SelectionTrackID.Command);
+            int previous=selection.Count;
+            selection.Clear();
+            bool same=true;
+            var units=UnitBars.Units;
+            for(int i=0;i<units.Count;i++) {
+                var hp=units[i];
+                if(!hp) continue;
+                var unit=hp.gameObject;
+                if(!Available(unit)) continue;
+                selection.Add(unit);
+                if(same && !UIGameSelector.IsSelected(unit)) same=false;
+            }
+            if(selection.Count==0 || (same && previous==selection.Count)) return;
+            UIGameSelector.UnselectEverything(null);
+            UIGameSelector.Select(selection);
+        } finally {
+            selection.Clear();
+        }
     }
 
     void Store(int digit,bool append) {

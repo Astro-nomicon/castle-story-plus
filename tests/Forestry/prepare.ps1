@@ -1,12 +1,14 @@
 param(
     [string]$Game='D:\SteamLibrary\steamapps\common\Castle Story',
     [Parameter(Mandatory=$true)][string]$Built,
-    [switch]$Save
+    [switch]$Save,
+    [switch]$Pings
 )
 # Prepare a disposable player. Built contains the three DLLs after CspPatch.Build.
 $ErrorActionPreference='Stop'
 $build=(Resolve-Path "$PSScriptRoot\..\..\build").Path
-$lab=if($Save){"$build\forest-save-lab"}else{"$build\forest-lab"}
+if($Save -and $Pings){throw 'Choose one test'}
+$lab=if($Pings){"$build\ping-lab"}elseif($Save){"$build\forest-save-lab"}else{"$build\forest-lab"}
 $root="$lab\player"
 if(!(Test-Path -LiteralPath $root)){
     New-Item -ItemType Directory -Path "$root\Info\Saves","$root\Info\UserSettings","$root\Info\UGC" | Out-Null
@@ -44,6 +46,10 @@ $refs='mscorlib','System','System.Core','UnityEngine','UnityEngine.Networking','
     ForEach-Object { "/r:$m\$_.dll" }
 $class=if($Save){'ForestSaveProbe'}else{'ForestProbe'}
 $sources=if($Save){"$PSScriptRoot\ForestSaveProbe.cs","$PSScriptRoot\ForestLoopback.cs"}else{"$PSScriptRoot\ForestProbe.cs","$PSScriptRoot\ForestGrowthProbe.cs","$PSScriptRoot\ForestSoilProbe.cs","$PSScriptRoot\RouteProbe.cs"}
+if($Pings){
+    $class='PingProbe'
+    $sources=Get-ChildItem "$PSScriptRoot\..\Pings\*.cs" -File | Select-Object -ExpandProperty FullName
+}
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /optimize+ /nostdlib /noconfig "/out:$m\ForestProbe.dll" $refs "/r:$m\UnityEngine.UI.dll" $sources
 if($LASTEXITCODE){throw 'Test probe compile failed'}
 Add-Type -Path "$build\Mono.Cecil.dll"
@@ -58,5 +64,21 @@ try {
     $il=$a.GetType('Brix.UI.MainMenu.MainMenuMusic').Methods.Where({$_.Name -eq 'Start'})[0].Body.GetILProcessor()
     $il.InsertBefore($il.Body.Instructions[0],$il.Create([Mono.Cecil.Cil.OpCodes]::Call,$boot))
     $a.Write($file)
+    if($Pings){
+        # Feed keys and mouse coordinates only to the two tested handlers.
+        $path="$m\CastleStoryPlus.dll"
+        $plus=[Mono.Cecil.ModuleDefinition]::ReadModule([IO.MemoryStream]::new([IO.File]::ReadAllBytes($path)),$options)
+        try {
+            foreach($type in 'MapPings','BricktronGroups'){
+                $tick=$plus.GetType($type).Methods.Where({$_.Name -eq 'Tick'})[0]
+                foreach($call in $tick.Body.Instructions.Where({$_.Operand.DeclaringType.FullName -eq 'UnityEngine.Input'})){
+                    $stub=$probe.GetType($class).Methods.Where({$_.Name -eq $call.Operand.Name})
+                    if($stub.Count -ne 1){throw "Missing test input for $($call.Operand)"}
+                    $call.Operand=$plus.ImportReference($stub[0])
+                }
+            }
+            $plus.Write($path)
+        } finally { $plus.Dispose() }
+    }
 }finally{$probe.Dispose();$a.Dispose();$options.AssemblyResolver.Dispose()}
-'Forest test ready'
+"$class ready"

@@ -72,10 +72,10 @@ public static partial class PlusSettings {
 }
 
 public sealed partial class GroupLabels {
-    static readonly string[] russian={"","Ждёт приказа","Разнорабочий","Строительство","Ремонт","Уборка","Сбор ресурсов","Карьер","Туннель","Ландшафт","Производство","Баллиста","Катапульта","Задание","Прямой приказ"};
-    static readonly string[] english={"","Awaiting orders","General worker","Construction","Repair","Cleanup","Harvest","Quarry","Tunnel","Landscaping","Production","Ballista","Catapult","Project","Direct order"};
-    static readonly string[] ruReason={"","Нет материалов","Нет пути","Нет места на складе","Цели заняты","Нет снарядов","Ожидание цели","Идёт обработка","Нет рецептов","Заняты руки","Нет доступных целей","В бою","Правка задания","Путь перекрыт","Выполняет приказ","Доставка"};
-    static readonly string[] enReason={"","Needs supplies","No path","No storage space","Targets busy","Out of ammo","Awaiting target","Processing","No recipes","Hands full","No available targets","In combat","Editing","Blocked path","Working","Hauling"};
+    static readonly string[] russian={"","Ждёт приказа","Разнорабочий","Строительство","Ремонт","Уборка","Сбор ресурсов","Карьер","Туннель","Ландшафт","Производство","Баллиста","Катапульта","Задание","Прямой приказ","Посадка леса","Вывоз брёвен"};
+    static readonly string[] english={"","Awaiting orders","General worker","Construction","Repair","Cleanup","Harvest","Quarry","Tunnel","Landscaping","Production","Ballista","Catapult","Project","Direct order","Planting trees","Hauling logs"};
+    static readonly string[] ruReason={"","Нет материалов","Нет пути","Нет места на складе","Цели заняты","Нет снарядов","Ожидание цели","Идёт обработка","Нет рецептов","Заняты руки","Нет доступных целей","В бою","Правка задания","Путь перекрыт","Выполняет приказ","Доставка","Ждёт места для посадки","Ждёт вывоза брёвен"};
+    static readonly string[] enReason={"","Needs supplies","No path","No storage space","Targets busy","Out of ammo","Awaiting target","Processing","No recipes","Hands full","No available targets","In combat","Editing","Blocked path","Working","Hauling","Waiting for planting space","Waiting for logs to be moved"};
     List<GameObject> selection=new List<GameObject>();
     readonly List<Badge> orders=new List<Badge>();
     int used;
@@ -119,7 +119,8 @@ public sealed partial class GroupLabels {
                 var jobs=ru?russian:english;
                 var states=ru?ruReason:enReason;
                 label.number.text=jobs[job]+(reason==0?"":"\n"+states[reason]);
-                label.number.color=reason>0 && reason<=RtsMode.Trapped ? new Color32(255,196,98,255) : new Color32(255,232,155,255);
+                bool waiting=reason>0 && reason!=RtsMode.Working && reason!=RtsMode.Deliver;
+                label.number.color=waiting ? new Color32(255,196,98,255) : new Color32(255,232,155,255);
                 label.number.fontSize=0;
             }
         }
@@ -142,7 +143,9 @@ public sealed partial class GroupLabels {
             }
             var dim=item.plate.sizeDelta;
             float x=Mathf.Clamp(pt.x,dim.x*.5f,Screen.width-dim.x*.5f);
-            var box=new Rect(x-dim.x*.5f,pt.y+Mathf.Round(34*scale),dim.x,dim.y);
+            // Leave room for the native nameplate below both lines.
+            float offset=34*scale+(item.mask>255 ? size+3 : 0);
+            var box=new Rect(x-dim.x*.5f,pt.y+Mathf.Round(offset),dim.x,dim.y);
             int steps=0;
             for(int j=0;j<i && steps<4;j++){
                 if(!orders[j].visible || !box.Overlaps(orders[j].bounds))continue;

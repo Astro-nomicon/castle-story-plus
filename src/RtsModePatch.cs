@@ -100,6 +100,19 @@ public static class RtsModePatch {
         proc.InsertBefore(start,Instruction.Create(OpCodes.Ldc_I4_0));
         proc.InsertBefore(start,Instruction.Create(OpCodes.Ret));
 
+        // Project deletion, reducing crew size, and dismissing the whole crew
+        // are deliberate releases. Temporary idle transfers still rebind.
+        foreach(var dismiss in new[]{method("WorkForceProvider","<ResetComponent>m__1"),
+            method("WorkForceProvider","FireSomeone"),method("UNetProjectCmd","CmdRemoveAllLabor")}){
+            var il=dismiss.Body.GetILProcessor();
+            var idle=Call(il,"AssignToIdle");
+            if(((MethodReference)idle.Operand).DeclaringType!=labor ||
+                ((MethodReference)idle.Operand).Parameters.Count!=0)
+                throw new InvalidOperationException("Unexpected crew dismissal");
+            il.InsertBefore(idle,Instruction.Create(OpCodes.Dup));
+            il.InsertBefore(idle,Instruction.Create(OpCodes.Call,hook("DismissHarvest")));
+        }
+
         proc=method("ConflictResolver","HasValidTransfer").Body.GetILProcessor();
         end=proc.Body.Instructions.Last();
         if(end.Previous.OpCode!=OpCodes.Ldc_I4_1)throw new InvalidOperationException("Transfer result changed");

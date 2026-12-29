@@ -122,7 +122,10 @@ static class Session {
             var p=new RtsNetwork.Packet{value=195,team=17,count=n};
             for(int i=0;i<n;i++){
                 p.ids[i]=(uint)(i+46);
-                p.states[i]=(ushort)(1+i%RtsMode.Command+((i%(RtsMode.Deliver+1))<<8));
+                int job=1+i%RtsMode.HaulLogs;
+                int reason=job==RtsMode.Planting ? ((i/RtsMode.HaulLogs)%2==0 ? RtsMode.NeedSite : RtsMode.NeedLogs) :
+                    (i/RtsMode.HaulLogs+i)%(RtsMode.Deliver+1);
+                p.states[i]=(ushort)(job+(reason<<8));
             }
             var writer=new NetworkWriter();writer.StartMessage(Type);
             p.Serialize(writer);writer.FinishMessage();
@@ -140,7 +143,9 @@ static class Session {
         Reject();Reject(1);Reject(1,0);Reject(1,4);Reject(2,1);Reject(1,0,0,0,0,245,1);Reject(1,0,0,0,0,1,0);
         Reject(1,0,0,0,0,1,0,0,0,0,0,1,0);
         Reject(1,0,0,0,0,1,0,7,0,0,0,0,0);
-        Reject(1,0,0,0,0,1,0,7,0,0,0,15,0);
+        Reject(1,0,0,0,0,1,0,7,0,0,0,17,0);
+        Reject(1,0,0,0,0,1,0,7,0,0,0,15,18);
+        Reject(1,0,0,0,0,1,0,7,0,0,0,16,16);
         Reject(1,0,0,0,0,1,0,7,0,0,0,1,16);
         Reject(0,0,0,0,0,1,0,7,0,0,0,1,0);
         Reject(1,0,0,0,0,2,0,7,0,0,0,1,0,7,0,0,0,2,0);

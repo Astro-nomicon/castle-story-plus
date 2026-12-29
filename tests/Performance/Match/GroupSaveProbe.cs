@@ -30,6 +30,8 @@ public sealed class MatchProbe : MonoBehaviour {
     static bool IsLab(){
 #if LOOPBACK
         const string lab="/build/match-loopback/A";
+#elif MENU_EXIT
+        const string lab="/build/match-menu-exit/A";
 #elif RTS
         const string lab="/build/match-rts-exit/A";
 #else
@@ -67,10 +69,23 @@ public sealed class MatchProbe : MonoBehaviour {
             if(frameGroup)FrameGroup();
             if(actions.MoveNext())return;
             Log("PASS");
+#if MENU_EXIT
+            enabled=false;
+            typeof(GameParam).Assembly.GetType("ContainerGenericPopulator",true)
+                .GetMethod("<OnItemClick>m__1",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,null);
+            return;
+#endif
         }catch(Exception e){Log("FAIL "+e);}
         enabled=false;
         Application.Quit();
     }
+#if MENU_EXIT
+    public static bool CloseHiddenWindow(System.Diagnostics.Process player){
+        Log("menu teardown finished");
+        Application.Quit();
+        return true;
+    }
+#endif
     static void Press(int number,KeyCode key=KeyCode.None){
         digit=number;
         modifier=key;
@@ -363,6 +378,10 @@ public sealed class MatchProbe : MonoBehaviour {
                 Log("post-save edits OK");
             }
             workers=null;
+#if MENU_EXIT
+            // Return to the menu normally on pass 0, quit from the loaded map on pass 1.
+            if(pass==1)break;
+#endif
             typeof(Architecte).GetMethod("LeaveGame",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(FindObjectOfType<Architecte>(),null);
             while(SceneManager.GetActiveScene().name!="SceneMenu")yield return null;
             at=Time.realtimeSinceStartup+5;

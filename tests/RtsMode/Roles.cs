@@ -23,6 +23,7 @@ public static class Roles
     static readonly BuildProject build = Empty<BuildProject>();
     static readonly RepairProject repair = Empty<RepairProject>();
     static readonly HarvestProject harvest = Empty<HarvestProject>();
+    static readonly ForestZone zone = Empty<ForestZone>();
     static readonly CleanupProject clean = Empty<CleanupProject>();
     static readonly CatapultOperations gun = Empty<CatapultOperations>();
     static readonly GameObject marker = Empty<GameObject>();
@@ -43,8 +44,10 @@ public static class Roles
     static bool host=true, alive=true, holding, bolt, pending, editing, uncommitted, isWorker=true;
     static float clock=10;
     static bool waitingOutput;
+    static bool planting;
     static GameObject place = Empty<GameObject>();
     static GameObject repairPlace = Empty<GameObject>();
+    static GameObject harvestPlace = Empty<GameObject>();
 
     public static bool Active() { return host; }
     public static Transform TransformOf(Component obj) { return null; }
@@ -89,6 +92,12 @@ public static class Roles
     public static bool HasGoals(Project p) { return goals>0; }
     public static bool Uncommitted(Project p) { return uncommitted; }
     public static int Logs(HarvestProject p) { return logs; }
+    public static bool IsForest(HarvestProject p) { return planting && Same(p,harvest); }
+    public static ForestZone Zone(Component p) { return Same(p,harvest) ? zone : null; }
+    public static bool Blocked(ForestZone z) { return logs>0; }
+    public static bool HasSites(ForestZone z) { return goals>0; }
+    public static bool Editing(Project p) { return editing; }
+    public static Thought ThoughtOf(Labor subject) { return null; }
     public static Ressource Material(GameObject obj) { return new WoodBlock(); }
     public static Recepteur Bag(object obj) { return null; }
     public static bool IsEmpty(Recepteur obj) { return !holding; }
@@ -103,10 +112,14 @@ public static class Roles
     public static GameObject Location(Component obj) {
         if (obj is Goal) return marker;
         if (Same(obj,repair)) return repairPlace;
+        if (Same(obj,harvest)) return harvestPlace;
         assigned=obj;
         return place;
     }
-    public static Project ProjectAt(GameObject pos) { return Same(pos,repairPlace) ? repair : assigned as Project; }
+    public static Project ProjectAt(GameObject pos) {
+        if(Same(pos,harvestPlace))return harvest;
+        return Same(pos,repairPlace) ? repair : assigned as Project;
+    }
     public static CatapultOperations GunAt(GameObject pos) { return assigned as CatapultOperations; }
     public static CraftingStation BenchAt(GameObject pos) { return assigned as CraftingStation; }
 
@@ -143,6 +156,52 @@ public static class Roles
         Filter();
         clock+=3;
         Filter();
+    }
+    static void CheckPlanting() {
+        var status=typeof(RtsMode).GetMethod("Status",BindingFlags.NonPublic|BindingFlags.Static);
+        Func<int> display=delegate{return (ushort)status.Invoke(null,new object[]{w});};
+        var tree=Empty<TreeGoal>();
+        var log=Empty<CleanUpGoal>();
+        planting=true;
+        logs=0;goals=1;
+        Check(!NativeFilter().Contains(harvest),"a general worker cannot start a forest");
+        logs=1;
+        Check(NativeFilter().Contains(harvest),"a general worker can clear a blocked trunk");
+        project=harvest;
+        Check(RtsMode.Evaluate(harvest,log,w) && !RtsMode.Evaluate(harvest,tree,w) &&
+            !RtsMode.CanPlant(w,harvest),"a temporary log carrier cannot sow");
+        w.Activity=Activity.Working;
+        Check((display()&255)==16,"carrier label");
+        Assign(harvest);
+        w.Activity=Activity.Idle;
+        Check((display()&255)==15,"planter label");
+        Check(RtsMode.Evaluate(harvest,tree,w) && !RtsMode.Evaluate(harvest,log,w) &&
+            RtsMode.CanPlant(w,harvest),"an assigned planter does not haul logs");
+        Check(display()==15+(17<<8),"waiting for logs");
+        WaitForWork(); Role(2,"keep planter until logs are moved");
+        goals=2;
+        w.Activity=Activity.Working;
+        Check(display()==15+(14<<8),"another site is available");
+        w.Activity=Activity.Idle;
+        goals=logs=0;
+        Check(display()==15+(16<<8),"waiting for space");
+        editing=true;
+        Check(display()==15+(12<<8),"area editing takes priority");
+        editing=false;
+        clock+=600;
+        WaitForWork(); Role(2,"empty continuous forest");
+        goals=1;
+        Check(Only(harvest) && RtsMode.CanPlant(w,harvest),"resume planting when space opens");
+        RtsMode.Direct(w);
+        Check(!RtsMode.CanPlant(w,harvest) && !RtsMode.Evaluate(harvest,tree,w),"late animation after direct order");
+        Assign(build);
+        Check(!RtsMode.CanPlant(w,harvest) && !RtsMode.Evaluate(harvest,tree,w),"switch to another project");
+        Assign(harvest);
+        RtsMode.DismissHarvest(w);
+        Role(0,"crew released by forest completion or deletion");
+        Check(autonomy==AutonomyStatus.FreeAgent && !RtsMode.CanPlant(w,harvest),"no lock after pooled project reuse");
+        project=idle;
+        planting=false;
     }
     static void CheckTransfers() {
         var q = new Queue<IOrderPackage>();
@@ -199,6 +258,7 @@ public static class Roles
         Check(RtsMode.Evaluate(harvest,Empty<TreeGoal>(),w),"woodcutter can fell trees");
         WaitForWork();
         Role(0,"logging complete with loose logs left");
+        CheckPlanting();
 
         RtsMode.Direct(w);
         Role(1,"direct order");

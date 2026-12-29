@@ -14,12 +14,21 @@ param(
     [switch]$Groups,
     [switch]$GroupSave,
     [switch]$Loopback,
-    [switch]$Rts
+    [switch]$Rts,
+    [switch]$MenuExit
 )
 # Create disposable, offline Windows player copies. Neither reference installation
 # nor the Steam installation receives the temporary DLL or the sandbox changes.
 $ErrorActionPreference='Stop'
 $build=(Resolve-Path "$PSScriptRoot\..\..\..\build").Path
+if($MenuExit){
+    $Rts=$true
+    $localBuild=$null
+    if($PSBoundParameters.ContainsKey('Candidate')){
+        $localBuild=(Resolve-Path "$build\$Candidate\Castle Story_Data\Managed").Path
+        if(!$localBuild.StartsWith("$build\",[StringComparison]::OrdinalIgnoreCase)){throw 'Use a candidate in build/'}
+    }
+}
 if($Inventory){$Heap=$true}
 if($Rts -and $Loopback){throw 'Choose either RTS or Loopback'}
 if($Loopback -or $Rts){$GroupSave=$true}
@@ -36,6 +45,7 @@ if($Groups){
         $BaselineVersion='1.2.12'
         if($Rts){
             $Name='match-rts-exit'
+            if($MenuExit){$Name='match-menu-exit'}
             $Baseline='release-1.4.2\base'
             $BaselineVersion='1.4.2'
         }
@@ -145,6 +155,7 @@ foreach($side in 'A','B'){
     foreach($name in 'Assembly-CSharp-firstpass.dll','CastleStoryPlus.dll','UnityEngine.Networking.dll'){
         $dll="$source\Castle Story_Data\Managed\$name"
         if((Get-FileHash $dll).Hash -ne $installed.hashes."built/$name"){throw "Wrong build for $name"}
+        if($MenuExit -and $localBuild){$dll="$localBuild\$name"}
         Copy-Item -LiteralPath $dll -Destination $m -Force
     }
     $refs='mscorlib','System','System.Core','UnityEngine','UnityEngine.Networking','Brix.Core','brix-common','Assembly-CSharp-firstpass','MoonSharp.Interpreter','Newtonsoft.Json' |
@@ -159,6 +170,7 @@ foreach($side in 'A','B'){
     $script=if($GroupSave){'GroupSaveProbe.cs'}elseif($Groups){'GroupProbe.cs'}elseif($Cycles){'CycleProbe.cs'}else{'MatchProbe.cs'}
     if($GroupSave){$refs+="/r:$m\UnityEngine.UI.dll"}
     if($Rts){$refs+='/define:RTS',"/r:$m\CastleStoryPlus.dll","$PSScriptRoot\..\..\Network\Loopback.cs"}
+    if($MenuExit){$refs+='/define:MENU_EXIT'}
     if($Loopback){$refs+='/define:LOOPBACK',"/r:$m\CastleStoryPlus.dll","$PSScriptRoot\..\..\Network\Loopback.cs"}
     if($Cycles){$refs+="$PSScriptRoot\BridgeCheck.cs"}
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /optimize+ /nostdlib /noconfig "/out:$m\MatchProbe.dll" $refs "$PSScriptRoot\$script"
@@ -173,6 +185,15 @@ foreach($side in 'A','B'){
         $boot=$a.ImportReference($probe.GetType('MatchProbe').Methods.Where({$_.Name -eq 'Boot'})[0])
         $il=$a.GetType('Brix.UI.MainMenu.MainMenuMusic').Methods.Where({$_.Name -eq 'Start'})[0].Body.GetILProcessor()
         $il.InsertBefore($il.Body.Instructions[0],$il.Create([Mono.Cecil.Cil.OpCodes]::Call,$boot))
+        if($MenuExit){
+            # A hidden player has no main window handle. Keep the entire scene
+            # teardown and replace only the final OS window-close request.
+            $close=$a.GetType('Brix.Utils.CloseMainWindow/<Start>c__Iterator0').Methods.Where({$_.Name -eq 'MoveNext'})[0].Body
+            $call=$close.Instructions.Where({$_.Operand.FullName -eq 'System.Boolean System.Diagnostics.Process::CloseMainWindow()'})
+            if($call.Count -ne 1){throw 'Expected one final window-close request'}
+            $call[0].OpCode=[Mono.Cecil.Cil.OpCodes]::Call
+            $call[0].Operand=$a.ImportReference($probe.GetType('MatchProbe').Methods.Where({$_.Name -eq 'CloseHiddenWindow'})[0])
+        }
         if($Heap){
             $record=$a.ImportReference($probe.GetType('MatchProbe').Methods.Where({$_.Name -eq 'RecordBatch'})[0])
             $pool=$a.GetType('Brix.Engine.Environment.NaturePooler')
@@ -205,5 +226,5 @@ foreach($side in 'A','B'){
         & "$build\Sites.exe" $m $(if($Inventory){'inventory'}else{'frames'})
         if($LASTEXITCODE){throw 'Memory profiler instrumentation failed'}
     }
-    "$side $expected ready"
+    if($MenuExit -and $localBuild){"$side local candidate $localBuild ready"}else{"$side $expected ready"}
 }

@@ -1,6 +1,11 @@
-param([ValidatePattern('^[AB][0-9]+$')][string[]]$Order=@('A1','B1'),[switch]$Bridge,[switch]$Groups,[switch]$GroupSave,[switch]$Loopback,[switch]$Rts,[switch]$RequireCleanExit)
+param([ValidatePattern('^[AB][0-9]+$')][string[]]$Order=@('A1','B1'),[switch]$Bridge,[switch]$Groups,[switch]$GroupSave,[switch]$Loopback,[switch]$Rts,[switch]$RequireCleanExit,[switch]$MenuExit)
 $ErrorActionPreference='Stop'
 $name='match-cycles';$version='1.2.9';$tag='Cycle'
+if($MenuExit){
+    if($Loopback){throw 'Choose either MenuExit or Loopback'}
+    $Rts=$true
+    $RequireCleanExit=$true
+}
 if($Loopback -or $Rts){$GroupSave=$true}
 if($Groups -or $GroupSave){
     if(!$PSBoundParameters.ContainsKey('Order')){$Order=@('A1')}
@@ -8,6 +13,7 @@ if($Groups -or $GroupSave){
     $name='match-groups';$version='1.2.11';$tag='Groups'
     if($GroupSave){$name='match-group-save';$version='1.2.12'}
     if($Rts){$name='match-rts-exit';$version='1.4.2'}
+    if($MenuExit){$name='match-menu-exit'}
     if($Loopback){$name='match-loopback';$version='1.3.0'}
 }
 $lab=(Resolve-Path "$PSScriptRoot\..\..\..\build\$name").Path
@@ -43,5 +49,18 @@ foreach($id in $Order){
     if($proc.ExitCode -ne 0 -or $crashed){
         if($RequireCleanExit){throw $exitStatus}
         Write-Warning $exitStatus
+    }
+    if($MenuExit){
+        if(!($messages -match '^\[Groups\] menu teardown finished')){throw 'Menu quit did not finish'}
+        $afterPass=$false
+        foreach($line in [IO.File]::ReadLines("$lab\logs\$id.log")){
+            if($line -match '^\[Groups\] PASS'){$afterPass=$true}
+            if(($afterPass -and $line -match '^\S*Exception(:|\s*$)') -or
+               $line -match '^\s*at Brix\.Input\.BoxDragPicker\.TryHoverEnd' -or
+               $line -match '^\s*at (TransformConstraint\.Constrain|Brix\.External\.Factories\.FactorylessImprint\.UnregisterId) ' -or
+               $line -match '^ScriptRuntimeException: Target is null or released\.'){
+                throw "Map teardown error in $id.log - $line"
+            }
+        }
     }
 }

@@ -120,6 +120,8 @@ public static class Ballista
     {
         path=path.Replace('\\','/');
         if(path.IndexOf("Gamemodes/",StringComparison.OrdinalIgnoreCase)>=0)return ModeLimit(code,path);
+        code = TutorialCleanup.Menu(code, path);
+        code = ForestMenu.Menu(code, path);
         code = CrewRefresh.Menu(code, path);
         code = BoltSupply.Menu(code, path);
         if (!ready || !path.EndsWith("/LUI/Meta/Meta_Structure.lua", StringComparison.OrdinalIgnoreCase))

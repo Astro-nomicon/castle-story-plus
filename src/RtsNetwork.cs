@@ -53,7 +53,8 @@ public static class RtsNetwork {
             for(int i=0;i<count;i++){
                 ids[i]=reader.ReadUInt32();states[i]=reader.ReadUInt16();
                 int job=states[i]&255, reason=states[i]>>8;
-                if(ids[i]==0 || !seen.Add(ids[i]) || job<1 || job>RtsMode.Command || reason>RtsMode.Deliver)
+                if(ids[i]==0 || !seen.Add(ids[i]) || job<1 || job>RtsMode.HaulLogs ||
+                   reason>(job==RtsMode.Planting ? RtsMode.NeedLogs : RtsMode.Deliver))
                     throw new FormatException();
             }
         }

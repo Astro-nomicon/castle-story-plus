@@ -161,11 +161,28 @@ public static class RtsMode {
             if(goal && Apparence.PrincipaleOf(goal.gameObject) is WoodBlock)count++;
         return count;
     }
+    // Check the saved assignment as well as native crew membership. A general
+    // worker temporarily joins the same project to clear fallen logs.
+    static bool AssignedTo(Labor w,Project p){
+        return Role(w)==Assigned && (post.GetValue(w) as GameObject)==p.gameObject;
+    }
+    public static bool CanPlant(Labor w,HarvestProject order){
+        return w && order && w.Project==order && (!Enabled(w) || AssignedTo(w,order));
+    }
+    // Native dismissal also runs when a project goes back into the pool.
+    // Forget the post before the object can be reused for a different order.
+    public static void DismissHarvest(Labor w){
+        if(!NetworkServer.active || !w || !Enabled(w))return;
+        var p=w.Project as HarvestProject;
+        if(!p || !AssignedTo(w,p))return;
+        Set(w,Free,null);
+        if(w.Autonomy==AutonomyStatus.LockedToOperable)w.Autonomy=AutonomyStatus.FreeAgent;
+    }
     public static bool Evaluate(Project p,Goal g,Labor w){
         if(!g || !Enabled(w))return true;
         if(p is HarvestProject){
             bool log=g is CleanUpGoal && Apparence.PrincipaleOf(g.gameObject) is WoodBlock;
-            return (Role(w)==Free)==log;
+            return log ? Role(w)==Free : AssignedTo(w,p);
         }
         // A repair beacon can also list unrelated construction blueprints.
         // Only a player-assigned repairer may build those.
@@ -175,6 +192,10 @@ public static class RtsMode {
     static bool Empty(Project p) {
         if(!p.ReadyToAssignGoals() || p.HasUncommitedGoals())return false;
         var harvest=p as HarvestProject;
+        // The forest planner closes a completed single pass. An empty goal
+        // list can also mean a blocked trunk, a pending stump removal or a
+        // continuous order waiting for a tree to be cut.
+        if(harvest && ForestOrders.IsForest(harvest))return false;
         return harvest ? p.GoalCounts()<=LogCount(harvest) : !p.HasGoals();
     }
     // HasWorkFor can be false while a finished item has no reachable storage.
@@ -320,9 +341,11 @@ public static class RtsMode {
         return true;
     }
     internal const int Wait=1,GeneralJob=2,Build=3,Repair=4,Cleanup=5,Harvest=6,Mine=7,
-        Tunnel=8,Landscape=9,Workshop=10,Ballista=11,Catapult=12,ProjectJob=13,Command=14;
+        Tunnel=8,Landscape=9,Workshop=10,Ballista=11,Catapult=12,ProjectJob=13,Command=14,
+        Planting=15,HaulLogs=16;
     internal const int NeedStock=1,Path=2,NoSpace=3,Busy=4,NeedAmmo=5,NeedOrder=6,Processing=7,
-        NoOrders=8,NeedHands=9,NeedTarget=10,Fighting=11,Editing=12,Trapped=13,Working=14,Deliver=15;
+        NoOrders=8,NeedHands=9,NeedTarget=10,Fighting=11,Editing=12,Trapped=13,Working=14,Deliver=15,
+        NeedSite=16,NeedLogs=17;
     static int Reason(Thought t){
         if(t==null || t==Thought.None)return 0;
         if(t==Exceptions.CannotFindWhatINeedToPickUp.Thought || t==Exceptions.ToolUnfindable.Thought)return NeedStock;
@@ -344,15 +367,25 @@ public static class RtsMode {
     public static void ClearError(Labor w){
         if(Enabled(w))error.SetValue(w,0);
     }
-    static int TypeOf(Project p){
+    static int TypeOf(Project p,Labor w){
         if(p is BuildProject)return Build;
         if(p is RepairProject)return Repair;
         if(p is CleanupProject)return Cleanup;
-        if(p is HarvestProject)return Harvest;
+        if(p is HarvestProject){
+            if(!ForestOrders.IsForest((HarvestProject)p))return Harvest;
+            return Role(w)==Free ? HaulLogs : Planting;
+        }
         if(p is MineProject)return Mine;
         if(p is TunnelProject)return Tunnel;
         if(p is LandscapeProject)return Landscape;
         return ProjectJob;
+    }
+    static int ForestWait(HarvestProject project){
+        if(!project.ReadyToAssignGoals())return Editing;
+        var zone=project.GetComponent<ForestZone>();
+        if(!zone)return 0;
+        if(zone.WaitingForLogs && project.GoalCounts()<=LogCount(project))return NeedLogs;
+        return !zone.HasSites ? NeedSite : 0;
     }
     // A small code rather than a translated string crosses the network.
     internal static ushort Status(Labor w){
@@ -369,8 +402,15 @@ public static class RtsMode {
             else if(rack ? rack.Count==0 && rack.Loaded==BoltKind.Empty : !gun.CatapultHasAmmo())reason=NeedAmmo;
         }else if(Role(w)==Manual)job=active?Command:Wait;
         else if(station)job=Workshop;
-        else if(Real(p))job=TypeOf(p);
+        else if(Real(p))job=TypeOf(p,w);
         else job=GeneralJob;
+        if(job==Planting){
+            // A rejected candidate can leave "busy" in the thought buffer
+            // while the assigned worker is already sowing another site.
+            if(w.Goal is TreeGoal)active=true;
+            else if(!w.Goal && w.PendingTask==null && w.recepteur.IsEmpty())
+                reason=ForestWait((HarvestProject)p);
+        }
         if(w.Activity==Activity.Fighting)reason=Fighting;
         else if(reason==0 && active)reason=w.recepteur.IsEmpty() && !BoltSupply.Holding(w) ? Working : Deliver;
         else if(reason==0 && job!=Wait && job!=GeneralJob){

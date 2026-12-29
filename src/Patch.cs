@@ -32,7 +32,15 @@ public static class CspPatch {
                         CongestionPatch.Apply(game);
                         FogPatch.Apply(game,src);
                         ObstaclePatch.Apply(game,src);
+                        ForestOrderPatch.Apply(game,src);
+                        ForestCutPatch.Apply(game,src);
+                        ForestMenuPatch.Apply(game,src);
+                        ForestGuardPatch.Apply(game,src);
+                        ForestSavePatch.Apply(game,src);
+                        ForestZonePatch.Apply(game,src);
                         MemoryPatch.Apply(game);
+                        CompassCleanupPatch.Apply(game);
+                        ImprintCleanupPatch.Apply(game,src);
                         AnimationMemoryPatch.Apply(game);
                         PathMemoryPatch.Apply(game);
                         PathCleanupPatch.Apply(game);
@@ -386,6 +394,8 @@ public static class CspPatch {
         var readyEntry=ready.Body.Instructions[0];
         ready.InsertBefore(readyEntry,Instruction.Create(OpCodes.Ldarg_0));
         ready.InsertBefore(readyEntry,Instruction.Create(OpCodes.Call,hook("GroupSave.Ready")));
+        ready.InsertBefore(readyEntry,Instruction.Create(OpCodes.Ldarg_0));
+        ready.InsertBefore(readyEntry,Instruction.Create(OpCodes.Call,hook("ForestNetwork.Ready")));
         SaveProperty(game.GetType("Brix.Game.Semantique.Recepteur"),json,hook("BoltSupply.SaveDepot"),hook("BoltSupply.RestoreDepot"));
         SaveProperty(game.GetType(cat),json,hook("BallistaRack.Save"),hook("BallistaRack.Restore"));
         foreach(var name in new[]{"Workbench","MachineShop"})
@@ -534,6 +544,7 @@ public static class CspPatch {
         prefix(method("Brix.Input.CameraScript","Update"),"UnitBars.Tick");
         prefix(method("Brix.Input.InputModeController","Update"),"BricktronGroups.Tick");
         prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"GroupSave.Listen");
+        prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"ForestNetwork.Listen");
         prefix(method("Brix.Game.User","CallCmdSetLevelReady"),"RtsNetwork.Listen");
         prefix(method("Brix.Game.User","CmdSetLevelReady"),"RtsNetwork.PeerReady");
         prefix(method("Brix.Legacy.Vidangeur","Update"),"UnitBars.Tick");

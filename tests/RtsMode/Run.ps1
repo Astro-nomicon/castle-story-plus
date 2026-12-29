@@ -47,15 +47,18 @@ try {
         get_Operator='Operator'; get_IsStillAlive='Alive'; ReadyToAssignGoals='Ready';
         GoalCounts='Count'; HasGoals='HasGoals'; HasUncommitedGoals='Uncommitted';
         LogCount='Logs'; PrincipaleOf='Material'; get_recepteur='Bag'; IsEmpty='IsEmpty';
+        IsForest='IsForest'; get_WaitingForLogs='Blocked'; get_HasSites='HasSites';
+        get_Thought='ThoughtOf'; Editing='Editing'
         Holding='HasBolt'; get_QueueCount='Queue'; HasWorkFor='WorkLeft';
         get_AutoStore='AutoStore'; ProductionToPickup='Pickup';
         get_gameObject='Location'; get_activeInHierarchy='Present'; get_faction='Team'
         get_transform='TransformOf'; get_position='Position'; get_Balise='Beacon'; Near='Near'
         For='Database'; AvailableProjects='Available'; SortBy='Sort'; Accepts='Accepts'
     }
-    $components=@{Project='ProjectAt';CatapultOperations='GunAt';CraftingStation='BenchAt'}
+    $components=@{Project='ProjectAt';CatapultOperations='GunAt';CraftingStation='BenchAt';ForestZone='Zone'}
     $methods=@($plus.GetType('RtsMode').Methods.Where({$_.Name -in 'Rules','Enabled','General',
         'Real','Set','Direct','Ordered','ProfessionChanged','Unstaff','Release','Evaluate','Empty',
+        'CanPlant','DismissHarvest','AssignedTo','TypeOf','ForestWait','Status',
         'AwaitingStorage','LeaveIdleStation','Finished','AllowedGeneral','Target','Rebind','Filter','Idle','Apply','AlreadyIn','Radius','Transfer','Exchange'}))
     $methods+=$game.GetType('Brix.Game.AI.Labor').Methods.Where({$_.Name -eq 'RefreshAvailableProjects'})
     foreach($method in $methods){
